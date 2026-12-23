@@ -1,0 +1,51 @@
+{
+  "version": "v7.12",
+  "notes": "遠端更新試用版：逐檔下載模式驗證；其餘同 v7.11",
+  "files": [
+    {
+      "path": "Index.html",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/Index.html",
+      "sha256": "7ec653173ed55b08c13ecdaccbbc69adc27b5608275f1e1d449ab3a234b92e29"
+    },
+    {
+      "path": "README.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/README.txt",
+      "sha256": "5cda6013a202f600cdfa4828600cf3aecd41f44923e7bb0b17dcaf0908154963"
+    },
+    {
+      "path": "clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/clinic_core.py",
+      "sha256": "6d9edcb23bf159699a8884e835cc44d6b3491cc7bcdcf8dc4d02d01f024124c1"
+    },
+    {
+      "path": "import_standalone.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/import_standalone.py",
+      "sha256": "523a6c48427c42015ddeafd7fd9b37a55221e4c1a79a2da4fbb9048a61b31497"
+    },
+    {
+      "path": "main.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/main.py",
+      "sha256": "d47a38fb558aaf8eb588df4632a4399eae2dd38055098fa3193c1f3575b32381"
+    },
+    {
+      "path": "requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/requirements.txt",
+      "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
+    },
+    {
+      "path": "run_importer_rescue.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/run_importer_rescue.bat",
+      "sha256": "409817b99aacfaeeeddd94494b157d293f12b1fd4f6c8e81e4b0203ec0678887"
+    },
+    {
+      "path": "setup_env.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/setup_env.bat",
+      "sha256": "26d098bb63260b105a0b9d8501efd054457c71f1c40e57d22945b8174bc0378c"
+    },
+    {
+      "path": "start_system.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.12/start_system.bat",
+      "sha256": "9de16b2b9f9e2028e96566aad599bb09e9bdc68c5ed01ecc2943558ede077bf0"
+    }
+  ]
+}
