@@ -1,51 +1,51 @@
 {
-  "version": "v7.18",
-  "notes": "修正更新網址/權杖看起來被清除：管理頁自動載入設定、空白網址不覆寫",
+  "version": "v7.19",
+  "notes": "網端降版/重裝同版（強制套用，附警告確認）",
   "files": [
     {
       "path": "Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/Index.html",
-      "sha256": "f8f1fb8e16d74a46f70202010037c417024b9580b4ef26a8e4cc1b96ecffdc57"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/Index.html",
+      "sha256": "f4d0829ef8964cf86bae501d6969091fc870b5c8ae0af6f28310e1b3efc040c6"
     },
     {
       "path": "README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/README.txt",
-      "sha256": "d23da35a0ff6587a61f8103d41f131d46fbdd52b2e939e40f75f49d46c11c88b"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/README.txt",
+      "sha256": "ff7ee8b385ced217e1a0db3d4025dab963bbab2dcc2d09f62263ee7c25cfcd08"
     },
     {
       "path": "clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/clinic_core.py",
       "sha256": "6d4993380dda39a1ab35659e7726ebff8f53c495a85ea40bd940c5df66f6c8d1"
     },
     {
       "path": "import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/import_standalone.py",
-      "sha256": "b3276b2db92ff4e095ef424187865d4841c0e855cd5a38a96bb9f203883b3fe3"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/import_standalone.py",
+      "sha256": "73cb59408c7c5767beac0357c7694c085c3de06052ed544810311aba0fed9387"
     },
     {
       "path": "main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/main.py",
-      "sha256": "91c3d90d48db90ab11297f471499836544597a147cb5176d50fc7c59e6213310"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/main.py",
+      "sha256": "98af968081e1c1ce8f2f3b208046a1a6a53dc94d8d2926b95b2f310e281d2f5c"
     },
     {
       "path": "requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
       "path": "run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/run_importer_rescue.bat",
-      "sha256": "b2e1d7465d813f17062106cc6ebbd1486bf69cbeef7435bcacfe6124b3068384"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/run_importer_rescue.bat",
+      "sha256": "b24eb4be9a721e25e493d951958aced1b3bd467bb209583cacebe13d63d2ea8c"
     },
     {
       "path": "setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/setup_env.bat",
-      "sha256": "e406d2c85a7f27bff45cf58bd712d033e0e08aab2f1b14fa37291e1c0f1eb28e"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/setup_env.bat",
+      "sha256": "ca4781f3fe537702e8b094925a3ed16e3bc5dd2456229d7d643c0794c60db68f"
     },
     {
       "path": "start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.18/start_system.bat",
-      "sha256": "01d0e78dee6db18edc473934ab3f6b97a813c6d4c51f30d716fbe91de905f264"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.19/start_system.bat",
+      "sha256": "0b4721d76468d9c85ba6847af1a2e30a581adce7467635de3d92c898555015ed"
     }
   ]
 }

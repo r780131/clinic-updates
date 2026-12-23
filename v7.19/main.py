@@ -1,0 +1,2534 @@
+import os
+import re
+import sys
+import traceback
+import ctypes
+import socket
+import threading
+import uvicorn
+import sqlite3
+import webbrowser
+import shutil
+import time
+import atexit
+import hashlib
+import io
+import json
+import urllib.request
+import zipfile
+from datetime import datetime, timedelta, date
+from fastapi import FastAPI, HTTPException, UploadFile, File, Header, Query, Request
+from fastapi.responses import JSONResponse
+import clinic_core as core
+from fastapi.responses import HTMLResponse, FileResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Optional, List, Dict, Any
+
+APP_VERSION = "v7.19"
+PORT = 8000
+
+def find_available_port(start=8000, end=8010):
+    import socket
+    for port in range(start, end + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+    return start
+
+# 1. 防止無黑視窗模式下 sys.stdout/stderr 為 None 導致 Uvicorn 崩潰
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+# 2. 鎖定執行檔或腳本所在目錄，確保資料庫與備份檔存放在同層資料夾
+if getattr(sys, 'frozen', False):
+    APP_DIR = os.path.dirname(sys.executable)
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+DB_FILE = os.path.join(APP_DIR, "clinic_weight.db")
+BACKUP_DIR = os.path.join(APP_DIR, "backups")
+ERROR_LOG_FILE = os.path.join(APP_DIR, "error_log.txt")
+
+# 同一資料夾只允許一套系統執行：8000 被占用自動跳埠後，
+# 誤按兩次 start_system.bat 會在同一資料夾開出第二套、共用同一
+# clinic_weight.db 與備份資料夾。鎖檔以作業系統檔案鎖判定，
+# 程式關閉或當機後鎖自動釋放，不會留下假鎖；不同資料夾各有
+# 自己的鎖檔，仍可同時執行並自動跳埠。
+_instance_lock_handle = None
+INSTANCE_LOCK_FILE = os.path.join(APP_DIR, ".clinic_instance.lock")
+INSTANCE_INFO_FILE = os.path.join(APP_DIR, ".clinic_instance.port")
+
+def acquire_instance_lock():
+    """回傳 (是否取得鎖, 既有實例的埠號或 None)。"""
+    global _instance_lock_handle
+    try:
+        handle = open(INSTANCE_LOCK_FILE, "a+", encoding="utf-8")
+    except OSError:
+        return True, None  # 鎖檔建不起來時不擋啟動，維持舊行為
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        for _ in range(10):  # 既有實例可能剛啟動、還沒寫入埠號
+            try:
+                port = int(open(INSTANCE_INFO_FILE, encoding="utf-8").read().strip())
+                if 1 <= port <= 65535:
+                    return False, port
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.2)
+        return False, None
+    _instance_lock_handle = handle
+    return True, None
+
+def record_instance_port(port):
+    try:
+        with open(INSTANCE_INFO_FILE, "w", encoding="utf-8") as f:
+            f.write(str(port))
+    except OSError:
+        pass
+
+
+# 備份必須涵蓋的所有核心資料表
+ALL_CORE_TABLES = [
+    "users",
+    "medications",
+    "patients",
+    "records",
+    "stored_med_logs",
+    "patient_reminders",
+    "settings",
+    "reminder_templates",
+    "import_logs",
+]
+
+# 寄存編號驗證規則：M/W/O + 001~200 + 可選(-1 ~ -3)
+STORAGE_CODE_PATTERN = re.compile(r"^([MWO])(00[1-9]|0[1-9][0-9]|1[0-9]{2}|200)(-[1-3])?$")
+STORAGE_PREFIX_MAP = {
+    "M": ("loc_mounjaro", "猛健樂"),
+    "W": ("loc_wegovy", "週纖達"),
+    "O": ("loc_ozempic", "胰妥讚"),
+}
+
+
+def parse_base_storage_code(code: str) -> str:
+    """將 'M001-2' 轉為基底位置 'M001'"""
+    return code.strip().upper().split("-")[0]
+
+
+def validate_storage_code(code: str, expected_prefix: str, med_label: str) -> str:
+    """驗證單一寄存編號格式與前綴是否合法，回傳標準化大寫字串"""
+    norm = (code or "").strip().upper()
+    if not norm:
+        return ""
+    match = STORAGE_CODE_PATTERN.match(norm)
+    if not match or match.group(1) != expected_prefix:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{med_label}寄存位置編號格式錯誤「{norm}」！僅限 {expected_prefix}001~{expected_prefix}200（同位置可加 -1 ~ -3）"
+        )
+    return norm
+
+
+def show_fatal_error(title: str, msg: str):
+    """發生嚴重錯誤時寫入日誌並跳出提示視窗，避免靜默退出"""
+    try:
+        with open(ERROR_LOG_FILE, "w", encoding="utf-8") as f:
+            f.write(f"[{datetime.now()}] {title}\n{msg}\n")
+    except Exception:
+        pass
+    print(f"[ERROR] {title}: {msg}")
+    if os.name == "nt":
+        try:
+            ctypes.windll.user32.MessageBoxW(0, msg, title, 0x10)
+        except Exception:
+            pass
+
+
+def get_resource_path(relative_path: str) -> str:
+    """取得開發環境或打包後的正確資源檔案路徑"""
+    if getattr(sys, 'frozen', False):
+        external_path = os.path.join(APP_DIR, relative_path)
+        if os.path.exists(external_path):
+            return external_path
+        meipass_dir = getattr(sys, '_MEIPASS', APP_DIR)
+        internal_path = os.path.join(meipass_dir, relative_path)
+        if os.path.exists(internal_path):
+            return internal_path
+    return os.path.join(APP_DIR, relative_path)
+
+
+def get_db():
+    """
+    統一資料庫連線函式
+    1. timeout=10 : 遇寫入排隊時自動等待最多 10 秒重試，避免 database is locked 錯誤
+    2. journal_mode=WAL : 啟用 Write-Ahead Logging 模式，允許讀寫同時並行
+    """
+    conn = sqlite3.connect(DB_FILE, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    return conn
+
+
+def _extract_token(authorization=None, x_auth_token=None, query_token=None) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return (x_auth_token or query_token or "").strip()
+
+
+def authenticate(authorization=None, x_auth_token=None, query_token=None) -> Dict[str, Any]:
+    """以登入 token 驗證身份（v7.19：不再信任前端送來的帳號名稱）。"""
+    token = _extract_token(authorization, x_auth_token, query_token)
+    if not token:
+        raise HTTPException(status_code=401, detail="尚未登入或登入已逾時，請重新登入！")
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT u.username, u.role, u.is_active FROM sessions s
+           JOIN users u ON u.username = s.username
+           WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP""",
+        (core.token_hash(token),))
+    row = cur.fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=401, detail="登入已逾時或無效，請重新登入！")
+    if row["is_active"] == 0:
+        raise HTTPException(status_code=403, detail="該帳號已被停用！")
+    return {"username": row["username"], "role": row["role"]}
+
+
+def require_admin(authorization=None, x_auth_token=None, query_token=None) -> str:
+    user = authenticate(authorization, x_auth_token, query_token)
+    if user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="權限不足：僅限最高權限執行此功能！")
+    return user["username"]
+
+def ensure_column(cursor, table: str, column: str, definition: str):
+    """安全檢查並自動補齊舊版資料庫缺少的欄位"""
+    cursor.execute(f"PRAGMA table_info({table})")
+    cols = [col[1] for col in cursor.fetchall()]
+    if column not in cols:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def init_db():
+    conn = get_db()
+    try:
+        core.ensure_schema(conn)
+    finally:
+        conn.close()
+
+def get_db_table_counts(db_path: str) -> Dict[str, int]:
+    """統計指定資料庫檔案中所有核心資料表的筆數，確認資料完整備份"""
+    counts: Dict[str, int] = {}
+    if not os.path.exists(db_path):
+        return counts
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        cursor = conn.cursor()
+        for tbl in ALL_CORE_TABLES:
+            try:
+                cursor.execute(f"SELECT COUNT(*) FROM {tbl}")
+                counts[tbl] = int(cursor.fetchone()[0])
+            except Exception:
+                counts[tbl] = -1
+        conn.close()
+    except Exception:
+        pass
+    return counts
+
+
+def get_current_modules_summary() -> Dict[str, int]:
+    """取得目前主資料庫五大模組統計數據供前端即時顯示"""
+    summary = {
+        "users_count": 0,
+        "patients_count": 0,
+        "records_count": 0,
+        "medications_count": 0,
+        "notes_patients_count": 0,
+        "reminders_count": 0,
+        "stored_med_patients_count": 0,
+    }
+    if not os.path.exists(DB_FILE):
+        return summary
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM users")
+        summary["users_count"] = int(cursor.fetchone()[0])
+
+        cursor.execute("SELECT COUNT(*) FROM patients")
+        summary["patients_count"] = int(cursor.fetchone()[0])
+
+        cursor.execute("SELECT COUNT(*) FROM records")
+        summary["records_count"] = int(cursor.fetchone()[0])
+
+        cursor.execute("SELECT COUNT(*) FROM medications")
+        summary["medications_count"] = int(cursor.fetchone()[0])
+
+        cursor.execute("""
+            SELECT COUNT(*) FROM patients
+            WHERE (medical_history_text IS NOT NULL AND TRIM(medical_history_text) != '')
+               OR (current_meds_text IS NOT NULL AND TRIM(current_meds_text) != '')
+        """)
+        summary["notes_patients_count"] = int(cursor.fetchone()[0])
+
+        cursor.execute("SELECT COUNT(*) FROM patient_reminders")
+        summary["reminders_count"] = int(cursor.fetchone()[0])
+
+        cursor.execute("""
+            SELECT COUNT(*) FROM patients
+            WHERE stored_med_none = 0 AND (
+                TRIM(COALESCE(stored_med1_name, '')) != '' OR
+                TRIM(COALESCE(stored_med2_name, '')) != '' OR
+                TRIM(COALESCE(stored_med3_name, '')) != '' OR
+                TRIM(COALESCE(loc_mounjaro, '')) != '' OR
+                TRIM(COALESCE(loc_wegovy, '')) != '' OR
+                TRIM(COALESCE(loc_ozempic, '')) != ''
+            )
+        """)
+        summary["stored_med_patients_count"] = int(cursor.fetchone()[0])
+        conn.close()
+    except Exception:
+        pass
+    return summary
+
+
+def detect_backup_type(filename: str) -> str:
+    """依據備份檔名識別備份類型標籤"""
+    lower = filename.lower()
+    if "_exit" in lower:
+        return "關閉程式自動備份"
+    if "_hourly" in lower:
+        return "定時自動備份"
+    if "_pre_restore" in lower:
+        return "還原前保護備份"
+    if "_manual" in lower:
+        return "手動備份"
+    return "手動備份"
+
+
+def verify_sqlite_backup_integrity(db_path: str) -> bool:
+    """檢查備份檔案的 SQLite 結構完整性及所有核心資料表是否齊全"""
+    if not os.path.exists(db_path) or os.path.getsize(db_path) == 0:
+        return False
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA integrity_check;")
+        res = cursor.fetchone()
+        if not res or str(res[0]).lower() != "ok":
+            conn.close()
+            return False
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        existing_tables = {row[0] for row in cursor.fetchall()}
+        conn.close()
+        return all(tbl in existing_tables for tbl in ALL_CORE_TABLES)
+    except Exception:
+        return False
+
+
+def _remove_wal_sidecars(db_path: str):
+    """清除殘留的 SQLite WAL/SHM 暫存檔，防止還原後舊暫存覆蓋資料"""
+    for suffix in ("-wal", "-shm"):
+        sidecar = db_path + suffix
+        if os.path.exists(sidecar):
+            try:
+                os.remove(sidecar)
+            except Exception:
+                pass
+
+
+def create_timestamped_backup(tag: str = "manual") -> Optional[str]:
+    """
+    建立帶有日期時間與類型標籤檔名的完整資料庫備份：
+    1. 先執行 WAL Checkpoint 將所有暫存交易寫入主檔
+    2. 使用 SQLite online backup API 進行原子級完整快照備份
+    3. 驗證備份檔完整性及 7 張核心資料表齊全
+    """
+    if not os.path.exists(DB_FILE):
+        return None
+
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"clinic_weight_backup_{now_str}_{tag}.db"
+    filepath = os.path.join(BACKUP_DIR, filename)
+
+    if os.path.exists(filepath):
+        ms = int((time.time() % 1) * 1000)
+        filename = f"clinic_weight_backup_{now_str}_{ms:03d}_{tag}.db"
+        filepath = os.path.join(BACKUP_DIR, filename)
+
+    try:
+        src_conn = sqlite3.connect(DB_FILE, timeout=15)
+        try:
+            src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            src_conn.commit()
+        except Exception:
+            pass
+
+        dst_conn = sqlite3.connect(filepath)
+        with dst_conn:
+            src_conn.backup(dst_conn)
+        dst_conn.execute("PRAGMA journal_mode=DELETE;")
+        dst_conn.commit()
+        dst_conn.close()
+        src_conn.close()
+
+        if not verify_sqlite_backup_integrity(filepath):
+            raise RuntimeError("Backup integrity check failed")
+
+        # 自動清理過舊的自動備份（保留最新 30 份自動備份，手動備份完整保留）
+        if tag in ("hourly", "exit"):
+            auto_backups = sorted(
+                f for f in os.listdir(BACKUP_DIR)
+                if f.startswith("clinic_weight_backup_") and f.endswith(".db")
+                and ("_hourly.db" in f or "_exit.db" in f)
+            )
+            if len(auto_backups) > 30:
+                for old_f in auto_backups[:-30]:
+                    try:
+                        os.remove(os.path.join(BACKUP_DIR, old_f))
+                    except Exception:
+                        pass
+
+        return filename
+    except Exception:
+        try:
+            tmp_conn = sqlite3.connect(DB_FILE, timeout=15)
+            tmp_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            tmp_conn.close()
+        except Exception:
+            pass
+        try:
+            shutil.copy2(DB_FILE, filepath)
+            if verify_sqlite_backup_integrity(filepath):
+                return filename
+        except Exception:
+            pass
+        return None
+
+
+def scan_valid_backups(clean_broken: bool = False) -> List[Dict[str, Any]]:
+    """
+    掃描 BACKUP_DIR 中真實存在的備份檔案：
+    - 自動排除已不存在或大小為 0 的無效檔案
+    - 若 clean_broken=True，順便清理磁碟上的 0 位元組壞檔與殘留暫存檔
+    """
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    items: List[Dict[str, Any]] = []
+
+    try:
+        raw_files = sorted(os.listdir(BACKUP_DIR), reverse=True)
+    except Exception:
+        return items
+
+    for fname in raw_files:
+        fpath = os.path.join(BACKUP_DIR, fname)
+
+        # 清理臨時上傳殘留檔
+        if fname.startswith("_tmp_restore_"):
+            if clean_broken and os.path.isfile(fpath):
+                try:
+                    os.remove(fpath)
+                except Exception:
+                    pass
+            continue
+
+        if not fname.endswith(".db"):
+            continue
+
+        # 嚴格確認檔案真實存在於磁碟中
+        if not os.path.exists(fpath) or not os.path.isfile(fpath):
+            continue
+
+        try:
+            stat = os.stat(fpath)
+            if stat.st_size == 0:
+                if clean_broken:
+                    try:
+                        os.remove(fpath)
+                    except Exception:
+                        pass
+                continue
+
+            items.append({
+                "filename": fname,
+                "backup_type": detect_backup_type(fname),
+                "size_kb": round(stat.st_size / 1024, 1),
+                "modified_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "table_counts": get_db_table_counts(fpath),
+            })
+        except FileNotFoundError:
+            continue
+        except Exception:
+            continue
+
+    return items
+
+
+def perform_exit_backup():
+    """關閉伺服器時自動建立帶日期時間檔名的完整備份"""
+    create_timestamped_backup(tag="exit")
+
+
+def start_hourly_backup_thread():
+    """每 1 小時自動建立帶日期時間檔名的完整備份"""
+    def backup_loop():
+        while True:
+            time.sleep(3600)
+            create_timestamped_backup(tag="hourly")
+    t = threading.Thread(target=backup_loop, daemon=True)
+    t.start()
+
+
+app = FastAPI(title=f"安馨診所減重管理系統 API {APP_VERSION}")
+
+PUBLIC_API_PATHS = {"/api/login", "/api/version", "/api/network-info"}
+ADMIN_ONLY_PREFIXES = ("/api/admin/", "/api/users")
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in PUBLIC_API_PATHS:
+        try:
+            user = authenticate(
+                request.headers.get("authorization"),
+                request.headers.get("x-auth-token"),
+                request.query_params.get("token"),
+            )
+        except HTTPException as e:
+            return JSONResponse(status_code=e.status_code, content={"detail": e.detail})
+        is_admin_area = path.startswith(ADMIN_ONLY_PREFIXES) or (
+            path.startswith("/api/reminder_templates") and request.method != "GET") or (
+            path == "/api/settings" and request.method != "GET") or (
+            path.startswith("/api/medications") and request.method != "GET")
+        if is_admin_area and user["role"] != "admin":
+            return JSONResponse(status_code=403, content={"detail": "權限不足：僅限最高權限執行此功能！"})
+        request.state.user = user
+    return await call_next(request)
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class LoginSchema(BaseModel):
+    username: str
+    password: str
+
+
+class VerifyUserSchema(BaseModel):
+    username: str
+    password: str
+
+
+class UserSchema(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+
+
+class MedSchema(BaseModel):
+    name: str
+
+
+class MedUpdateSchema(BaseModel):
+    name: str
+
+
+class PatientSchema(BaseModel):
+    patient_id: str
+    name: str
+    gender: Optional[str] = ""
+    birth_date: Optional[str] = ""
+    height_cm: Optional[float] = None
+    target_weight_kg: Optional[float] = None
+    stored_med_none: Optional[int] = 0
+    stored_med1_name: Optional[str] = ""
+    stored_med1_opened: Optional[int] = 0
+    stored_med2_name: Optional[str] = ""
+    stored_med2_qty: Optional[float] = 0.0
+    stored_med3_name: Optional[str] = ""
+    stored_med3_qty: Optional[float] = 0.0
+    loc_mounjaro: Optional[str] = ""
+    loc_wegovy: Optional[str] = ""
+    loc_ozempic: Optional[str] = ""
+    stored_med_locked: Optional[int] = 0
+    show_stored_on_a4: Optional[int] = 1
+    operator_username: Optional[str] = ""
+    clear_sibling_bases: Optional[List[str]] = []
+
+
+class ClearStorageSchema(BaseModel):
+    patient_id: str
+    prefix: str
+    code: str
+    clear_all: bool = False
+    operator_username: Optional[str] = ""
+
+
+class ReminderItemSchema(BaseModel):
+    reminder_id: Optional[int] = None
+    template_id: Optional[int] = None
+    sort_order: int = 1
+    is_enabled: int = 0
+    item_name: str = ""
+    action_label: str = ""
+    exec_date_roc: str = ""
+    remind_days: int = 0
+    advance_days: Optional[int] = None
+    status: str = "pending"
+    note: str = ""
+
+
+class ReminderTemplateSchema(BaseModel):
+    item_name: str
+    action_label: str = ""
+    default_days: int = 30
+    advance_days: int = 7
+
+
+class ReminderCompleteSchema(BaseModel):
+    create_next: bool = False
+    note: str = ""
+
+
+class ReminderSnoozeSchema(BaseModel):
+    days: int = 7
+
+
+class RegistrationCreateSchema(BaseModel):
+    patient_id: str
+    seq_no: Optional[int] = None
+    note: str = ""
+    reg_date: str = ""
+
+
+class RegistrationPatchSchema(BaseModel):
+    status: Optional[str] = None
+    seq_no: Optional[int] = None
+    note: Optional[str] = None
+
+
+class ImportConfirmSchema(BaseModel):
+    preview_id: str
+    overwrite_conflicts: bool = False
+
+
+class PatientNotesRemindersSchema(BaseModel):
+    medical_history_text: Optional[str] = ""
+    current_meds_text: Optional[str] = ""
+    reminders: List[ReminderItemSchema] = []
+
+
+class RecordSchema(BaseModel):
+    patient_id: str
+    record_date: str
+    weight_kg: Optional[float] = None
+    body_fat_pct: Optional[float] = None
+    visceral_fat: Optional[float] = None
+    skeletal_muscle_pct: Optional[float] = None
+    body_age: Optional[int] = None
+    bmr: Optional[int] = None
+    bmi: Optional[float] = None
+    waist_cm: Optional[float] = None
+    medication: Optional[str] = ""
+    dosage: Optional[float] = None
+    unit: Optional[str] = "mg"
+    injection_site: Optional[str] = ""
+    site_confirmed: Optional[int] = 0
+    doctor_notes: Optional[str] = ""
+    sglt2_med: Optional[str] = "無"
+
+
+class ExtraTestSchema(BaseModel):
+    patient_id: str
+    record_date: Optional[str] = ""
+    injection_count: int
+    sleep_ok: int = 0
+    water_ok: int = 0
+    protein_ok: int = 0
+    exercise_ok: int = 0
+    grip_kg: Optional[float] = None
+
+
+class DeductStoredMedSchema(BaseModel):
+    med_slot: int
+    deduct_qty: float = 1.0
+    operator_username: str
+
+
+class SettingsSchema(BaseModel):
+    line_template: Optional[str] = None
+    line_overdue_days: Optional[str] = None
+    reminder_advance_days: Optional[str] = None
+    reminder_login_popup: Optional[str] = None
+    update_manifest_url: Optional[str] = None
+    update_github_token: Optional[str] = None
+
+
+class DeleteBackupsBatchSchema(BaseModel):
+    filenames: List[str]
+
+
+def get_local_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+
+
+def _serve_frontend_html() -> str:
+    for candidate in ("index.html", "Index.html", "index_11.html", "index_6.html"):
+        html_path = get_resource_path(candidate)
+        if os.path.exists(html_path):
+            with open(html_path, "r", encoding="utf-8") as f:
+                return f.read()
+    return f"<h1>找不到 index.html 檔案</h1><p>請確認 index.html 是否已放入程式目錄中：{APP_DIR}</p>"
+
+
+@app.get("/", response_class=HTMLResponse)
+def get_web_app():
+    return _serve_frontend_html()
+
+
+@app.get("/index.html", response_class=HTMLResponse)
+def get_web_app_alias():
+    return _serve_frontend_html()
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status_code=204)
+
+
+@app.get("/api/version")
+def get_version():
+    return {"version": APP_VERSION, "status": "ok"}
+
+
+@app.get("/api/network-info")
+def get_network_info():
+    local_ip = get_local_ip()
+    return {
+        "local_url": f"http://127.0.0.1:{PORT}",
+        "lan_url": f"http://{local_ip}:{PORT}",
+        "ip": local_ip,
+        "port": PORT
+    }
+
+
+@app.post("/api/login")
+def login(data: LoginSchema):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM users WHERE username = ?", (data.username.strip(),))
+    user = cursor.fetchone()
+    if not user or not core.verify_password(data.password, user["password"]):
+        conn.close()
+        raise HTTPException(status_code=401, detail="帳號或密碼錯誤！")
+    if user["is_active"] == 0:
+        conn.close()
+        raise HTTPException(status_code=403, detail="該帳號已被『停用』，無法登入系統！請洽管理者。")
+    if not user["password"].startswith("pbkdf2$"):
+        cursor.execute("UPDATE users SET password=? WHERE username=?",
+                       (core.hash_password(data.password), user["username"]))
+    import secrets as _secrets
+    token = _secrets.token_urlsafe(32)
+    cursor.execute("DELETE FROM sessions WHERE expires_at <= CURRENT_TIMESTAMP")
+    cursor.execute(
+        "INSERT INTO sessions (token_hash, username, expires_at) VALUES (?,?, datetime('now','+12 hours'))",
+        (core.token_hash(token), user["username"]))
+    conn.commit()
+    conn.close()
+    return {"status": "success", "username": user["username"], "role": user["role"], "token": token}
+
+
+@app.post("/api/logout")
+def logout(authorization: Optional[str] = Header(default=None),
+           x_auth_token: Optional[str] = Header(default=None)):
+    token = _extract_token(authorization, x_auth_token)
+    if token:
+        conn = get_db()
+        conn.execute("DELETE FROM sessions WHERE token_hash=?", (core.token_hash(token),))
+        conn.commit(); conn.close()
+    return {"status": "success"}
+
+
+@app.post("/api/verify_user")
+def verify_user(data: VerifyUserSchema):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM users WHERE username = ?", (data.username.strip(),))
+    user = cursor.fetchone()
+    conn.close()
+    if not user or not core.verify_password(data.password, user["password"]):
+        raise HTTPException(status_code=401, detail="帳號或密碼驗證失敗！無法解鎖變更。")
+    if user["is_active"] == 0:
+        raise HTTPException(status_code=403, detail="該驗證帳號已被『停用』，無法進行解鎖操作！")
+    return {"status": "success", "username": user["username"], "role": user["role"]}
+
+
+# ============================================================
+# 遠端更新（檢查 manifest -> 下載更新包 -> SHA256 驗證 -> 備份舊程式 -> 覆蓋）
+# manifest 範例: {"version":"v7.19","notes":"更新說明","url":"https://.../update.zip","sha256":"..."}
+# ============================================================
+UPDATE_ALLOWED_FILES = {"main.py", "Index.html", "index.html", "clinic_core.py",
+                        "import_standalone.py", "requirements.txt", "README.txt",
+                        "setup_env.bat", "start_system.bat", "run_importer_rescue.bat"}
+
+def _version_tuple(v: str):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))) or (0,)
+
+def _update_request(url: str, accept: str = "application/vnd.github+json"):
+    conn = get_db(); cur = conn.cursor()
+    cur.execute("SELECT value FROM settings WHERE key='update_github_token'")
+    row = cur.fetchone(); conn.close()
+    # api.github.com contents API needs the raw media type to return file
+    # bytes; raw.githubusercontent.com ignores Accept. Support both URL forms.
+    if "api.github.com" in url:
+        accept = "application/vnd.github.raw+json"
+    headers = {"User-Agent": "ClinicWeightSystem-Updater", "Accept": accept}
+    if row and row[0]:
+        headers["Authorization"] = f"Bearer {row[0].strip()}"
+    return urllib.request.Request(url, headers=headers)
+
+
+def _update_error_hint(e: Exception) -> str:
+    code = getattr(e, "code", None)
+    if code in (401, 403):
+        return "（權杖無效或權限不足：請確認權杖只選更新倉庫且 Contents 為 Read-only、未過期）"
+    if code == 404:
+        return "（找不到檔案：私人倉庫 404 通常是帳號/倉庫名/分支/檔名打錯，或權杖沒選到這個倉庫）"
+    return ""
+
+def _fetch_update_manifest():
+    conn = get_db(); cur = conn.cursor()
+    cur.execute("SELECT value FROM settings WHERE key='update_manifest_url'")
+    row = cur.fetchone(); conn.close()
+    url = (row[0] if row else "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="尚未設定更新來源網址（manifest URL），請先在系統更新卡片填入。")
+    if not url.lower().startswith("https://"):
+        raise HTTPException(status_code=400, detail="更新來源必須是 https 網址。")
+    try:
+        with urllib.request.urlopen(_update_request(url), timeout=20) as resp:
+            manifest = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"無法讀取更新來源：{e}{_update_error_hint(e)}")
+    if not manifest.get("version") or not ((manifest.get("url") and manifest.get("sha256")) or manifest.get("files")):
+        raise HTTPException(status_code=502, detail="更新來源格式不完整（需 version，及 url/sha256 或 files 清單）。")
+    return manifest
+
+@app.get("/api/admin/update/check")
+def check_update():
+    manifest = _fetch_update_manifest()
+    mv, cv = _version_tuple(manifest["version"]), _version_tuple(APP_VERSION)
+    return {"current_version": APP_VERSION, "latest_version": manifest["version"],
+            "has_update": mv > cv, "is_downgrade": mv < cv, "same_version": mv == cv,
+            "notes": manifest.get("notes", "")}
+
+class UpdateApplySchema(BaseModel):
+    force: bool = False
+
+@app.post("/api/admin/update/apply")
+def apply_update(data: UpdateApplySchema = UpdateApplySchema()):
+    manifest = _fetch_update_manifest()
+    if not data.force and _version_tuple(manifest["version"]) <= _version_tuple(APP_VERSION):
+        return {"status": "up_to_date", "current_version": APP_VERSION}
+    # 收集要覆蓋的程式檔：files 清單模式（逐檔下載）或 zip 更新包模式
+    payloads = {}
+    if manifest.get("files"):
+        for entry in manifest["files"]:
+            name = os.path.basename(str(entry.get("path", "")))
+            url = str(entry.get("url", ""))
+            if name not in UPDATE_ALLOWED_FILES or not url.lower().startswith("https://"):
+                raise HTTPException(status_code=400, detail=f"更新清單含有不允許的檔案，已取消：{name}")
+            try:
+                with urllib.request.urlopen(_update_request(url, "application/octet-stream"), timeout=60) as resp:
+                    data = resp.read()
+            except Exception as e:
+                raise HTTPException(status_code=502, detail=f"{name} 下載失敗：{e}{_update_error_hint(e)}")
+            if hashlib.sha256(data).hexdigest().lower() != str(entry.get("sha256", "")).lower():
+                raise HTTPException(status_code=400, detail=f"{name} SHA256 驗證失敗，已取消更新。")
+            payloads[name] = data
+        if not payloads:
+            raise HTTPException(status_code=400, detail="更新清單是空的，已取消更新。")
+    else:
+        url = str(manifest["url"])
+        if not url.lower().startswith("https://"):
+            raise HTTPException(status_code=400, detail="更新包必須是 https 網址。")
+        try:
+            with urllib.request.urlopen(_update_request(url, "application/octet-stream"), timeout=60) as resp:
+                data = resp.read()
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"更新包下載失敗：{e}{_update_error_hint(e)}")
+        if hashlib.sha256(data).hexdigest().lower() != str(manifest["sha256"]).lower():
+            raise HTTPException(status_code=400, detail="更新包 SHA256 驗證失敗，已取消更新。")
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(data))
+        except Exception:
+            raise HTTPException(status_code=400, detail="更新包不是有效的 zip 檔。")
+        names = [n for n in zf.namelist() if not n.endswith("/")]
+        bad = [n for n in names if os.path.basename(n) not in UPDATE_ALLOWED_FILES or ".." in n]
+        if bad or not names:
+            raise HTTPException(status_code=400, detail=f"更新包含有不允許的檔案，已取消：{bad}")
+        for n in names:
+            payloads[os.path.basename(n)] = zf.read(n)
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    backup_dir = os.path.join(base_dir, "backups", "program_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
+    os.makedirs(backup_dir, exist_ok=True)
+    for name in payloads:
+        dst = os.path.join(base_dir, name)
+        if os.path.exists(dst):
+            shutil.copy2(dst, os.path.join(backup_dir, name))
+    for name, data in payloads.items():
+        with open(os.path.join(base_dir, name), "wb") as f:
+            f.write(data)
+    return {"status": "updated", "from_version": APP_VERSION,
+            "to_version": manifest["version"], "backup_dir": backup_dir,
+            "restart_required": True}
+
+@app.get("/api/settings")
+def get_settings():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT key, value FROM settings")
+    rows = cursor.fetchall()
+    conn.close()
+    out = {r["key"]: r["value"] for r in rows if r["key"] != "update_github_token"}
+    out["update_github_token_set"] = "1" if any(r["key"] == "update_github_token" and r["value"] for r in rows) else "0"
+    return out
+
+
+@app.post("/api/settings")
+def update_settings(data: SettingsSchema):
+    conn = get_db()
+    cursor = conn.cursor()
+    if data.line_template is not None:
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('line_template', ?)", (data.line_template,))
+    if data.line_overdue_days is not None:
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('line_overdue_days', ?)", (data.line_overdue_days,))
+    if data.update_github_token is not None and str(data.update_github_token).strip():
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('update_github_token', ?)", (str(data.update_github_token).strip(),))
+    if data.update_manifest_url is not None and str(data.update_manifest_url).strip():
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('update_manifest_url', ?)", (str(data.update_manifest_url).strip(),))
+    if data.reminder_advance_days is not None:
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reminder_advance_days', ?)", (str(data.reminder_advance_days),))
+    if data.reminder_login_popup is not None:
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reminder_login_popup', ?)", (str(data.reminder_login_popup),))
+    conn.commit()
+    conn.close()
+    return {"status": "success"}
+
+
+# ============================================================
+# 帳號管理 API（新增、停用/啟用僅限最高權限）
+# ============================================================
+@app.get("/api/users")
+def get_users(authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT username, role, is_active, created_at FROM users ORDER BY username ASC")
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/users")
+def create_user(data: UserSchema, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    role_val = data.role if data.role in ("admin", "user") else "user"
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO users (username, password, role, is_active) VALUES (?, ?, ?, 1)",
+            (data.username.strip(), core.hash_password(data.password), role_val)
+        )
+        conn.commit()
+    except Exception:
+        conn.close()
+        raise HTTPException(status_code=400, detail="帳號已存在或寫入失敗")
+    conn.close()
+    return {"status": "success"}
+
+
+@app.post("/api/users/{username}/toggle_status")
+def toggle_user_status(username: str, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    if username == "010":
+        raise HTTPException(status_code=400, detail="預設最高權限帳號 010 不可停用！")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT is_active FROM users WHERE username = ?", (username,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="找不到該帳號")
+    new_status = 0 if row["is_active"] == 1 else 1
+    cursor.execute("UPDATE users SET is_active = ? WHERE username = ?", (new_status, username))
+    conn.commit()
+    conn.close()
+    return {"status": "success", "is_active": new_status}
+
+
+@app.delete("/api/users/{username}")
+def delete_user(username: str, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    if username == "010":
+        raise HTTPException(status_code=400, detail="預設最高權限帳號 010 不可停用！")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET is_active = 0 WHERE username = ?", (username,))
+    conn.commit()
+    conn.close()
+    return {"status": "success", "message": "為維護藥品履歷與異動紀錄完整性，帳號不可刪除，已成功變更為『停用』狀態！"}
+
+
+# 藥品品項選取列表 CRUD API
+@app.get("/api/medications")
+def get_medications():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, name FROM medications ORDER BY id ASC")
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/medications")
+def add_medication(data: MedSchema):
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="藥品名稱不可空白！")
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("INSERT INTO medications (name) VALUES (?)", (name,))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        raise HTTPException(status_code=400, detail="該藥品名稱已存在選取清單中！")
+    conn.close()
+    return {"status": "success"}
+
+
+@app.put("/api/medications/{med_id}")
+def update_medication(med_id: int, data: MedUpdateSchema):
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="藥品名稱不可空白！")
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("UPDATE medications SET name = ? WHERE id = ?", (name, med_id))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        raise HTTPException(status_code=400, detail="改後的藥品名稱與現有項目重複！")
+    conn.close()
+    return {"status": "success"}
+
+
+@app.delete("/api/medications/{med_id}")
+def delete_medication(med_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM medications WHERE id = ?", (med_id,))
+    conn.commit()
+    conn.close()
+    return {"status": "success"}
+
+
+# ============================================================
+# 寄存位置自動配號、同位置子編號檢查與連動清空 API
+# ============================================================
+@app.get("/api/storage/next/{prefix}")
+def get_next_storage_code(prefix: str):
+    prefix = prefix.upper().strip()
+    if prefix not in STORAGE_PREFIX_MAP:
+        raise HTTPException(status_code=400, detail="無效的藥品代碼，僅限 M (猛健樂) / W (週纖達) / O (胰妥讚)")
+
+    col_name, med_label = STORAGE_PREFIX_MAP[prefix]
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(f"SELECT {col_name} FROM patients WHERE {col_name} IS NOT NULL AND {col_name} != ''")
+    rows = cursor.fetchall()
+    conn.close()
+
+    used_numbers = set()
+    for row in rows:
+        code = (row[col_name] or "").strip().upper()
+        match = STORAGE_CODE_PATTERN.match(code)
+        if match and match.group(1) == prefix:
+            used_numbers.add(int(match.group(2)))
+
+    for num in range(1, 201):
+        if num not in used_numbers:
+            return {"next_code": f"{prefix}{num:03d}"}
+
+    raise HTTPException(status_code=409, detail=f"{med_label} ({prefix}001~{prefix}200) 寄存位置已全部額滿！")
+
+
+@app.get("/api/storage/siblings")
+def check_storage_siblings(prefix: str, code: str, exclude_pid: str = ""):
+    prefix = prefix.upper().strip()
+    norm_code = (code or "").upper().strip()
+    if prefix not in STORAGE_PREFIX_MAP or not norm_code:
+        return {"has_siblings": False, "base_code": "", "siblings": []}
+
+    col_name, med_label = STORAGE_PREFIX_MAP[prefix]
+    base_code = parse_base_storage_code(norm_code)
+
+    if norm_code != base_code:
+        return {"has_siblings": False, "base_code": base_code, "siblings": []}
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        f"SELECT patient_id, name, {col_name} AS storage_code FROM patients WHERE {col_name} LIKE ? AND patient_id != ? ORDER BY {col_name} ASC",
+        (f"{base_code}-%", exclude_pid.strip())
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    return {
+        "has_siblings": len(rows) > 0,
+        "base_code": base_code,
+        "med_label": med_label,
+        "siblings": [dict(r) for r in rows]
+    }
+
+
+@app.post("/api/storage/clear")
+def clear_storage_slot(data: ClearStorageSchema):
+    prefix = data.prefix.upper().strip()
+    norm_code = (data.code or "").upper().strip()
+    if prefix not in STORAGE_PREFIX_MAP:
+        raise HTTPException(status_code=400, detail="無效的藥品代碼")
+
+    col_name, med_label = STORAGE_PREFIX_MAP[prefix]
+    base_code = parse_base_storage_code(norm_code) if norm_code else ""
+    pid = data.patient_id.strip()
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    if pid:
+        cursor.execute(f"UPDATE patients SET {col_name} = '' WHERE patient_id = ?", (pid,))
+        if data.operator_username and norm_code:
+            cursor.execute(
+                "INSERT INTO stored_med_logs (patient_id, username, detail) VALUES (?, ?, ?)",
+                (pid, data.operator_username, f"【清空寄存位置】{med_label}位置 {norm_code} 已清空")
+            )
+
+    released_base = None
+    if data.clear_all and base_code:
+        cursor.execute(
+            f"SELECT patient_id, {col_name} AS storage_code FROM patients WHERE {col_name} = ? OR {col_name} LIKE ?",
+            (base_code, f"{base_code}-%")
+        )
+        affected = cursor.fetchall()
+        cursor.execute(
+            f"UPDATE patients SET {col_name} = '' WHERE {col_name} = ? OR {col_name} LIKE ?",
+            (base_code, f"{base_code}-%")
+        )
+        if data.operator_username:
+            for row in affected:
+                cursor.execute(
+                    "INSERT INTO stored_med_logs (patient_id, username, detail) VALUES (?, ?, ?)",
+                    (row["patient_id"], data.operator_username, f"【連動清空釋放】隨主編號 {base_code} 清空，同步清除 {row['storage_code']}")
+                )
+        released_base = base_code
+
+    conn.commit()
+    conn.close()
+    return {"status": "success", "released_base": released_base}
+
+
+def _build_birth_candidates(ad_year: int, month: str, day: str) -> list:
+    """產生西元與民國生日在資料庫中可能儲存的多種格式以利精準比對"""
+    candidates = set()
+    roc_year = ad_year - 1911
+    for sep in (".", "-", "/", ""):
+        candidates.add(f"{ad_year:04d}{sep}{month}{sep}{day}")
+        if roc_year > 0:
+            candidates.add(f"{roc_year:03d}{sep}{month}{sep}{day}")
+            candidates.add(f"{roc_year}{sep}{month}{sep}{day}")
+    return list(candidates)
+
+
+@app.get("/api/patients")
+def search_patients(q: str = ""):
+    conn = get_db()
+    cursor = conn.cursor()
+    q_clean = (q or "").strip()
+    if not q_clean:
+        conn.close()
+        return []
+
+    rows = []
+    if re.match(r"^\d{6}$", q_clean):
+        stripped_num = q_clean.lstrip("0") or "0"
+        like_str = f"%{q_clean}%"
+        cursor.execute(
+            """SELECT * FROM patients
+               WHERE patient_id = ? OR LTRIM(patient_id, '0') = ? OR patient_id LIKE ?
+               ORDER BY
+                 CASE
+                   WHEN patient_id = ? THEN 0
+                   WHEN LTRIM(patient_id, '0') = ? THEN 1
+                   ELSE 2
+                 END,
+                 CAST(patient_id AS INTEGER) ASC,
+                 patient_id ASC
+               LIMIT 50""",
+            (q_clean, stripped_num, like_str, q_clean, stripped_num)
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            try:
+                ad_y = int(q_clean[:2]) + 1911
+                mm, dd = q_clean[2:4], q_clean[4:6]
+                cands = _build_birth_candidates(ad_y, mm, dd)
+                ph = ",".join("?" for _ in cands)
+                cursor.execute(
+                    f"SELECT * FROM patients WHERE birth_date IN ({ph}) ORDER BY CAST(patient_id AS INTEGER) ASC LIMIT 50",
+                    cands
+                )
+                rows = cursor.fetchall()
+            except Exception:
+                pass
+
+    elif re.match(r"^\d{7}$", q_clean):
+        ad_y = int(q_clean[:3]) + 1911
+        mm, dd = q_clean[3:5], q_clean[5:7]
+        cands = _build_birth_candidates(ad_y, mm, dd)
+        ph = ",".join("?" for _ in cands)
+        cursor.execute(
+            f"""SELECT * FROM patients
+                WHERE birth_date IN ({ph})
+                ORDER BY CAST(patient_id AS INTEGER) ASC, patient_id ASC
+                LIMIT 50""",
+            cands
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            like_str = f"%{q_clean}%"
+            cursor.execute(
+                "SELECT * FROM patients WHERE birth_date LIKE ? OR patient_id LIKE ? ORDER BY CAST(patient_id AS INTEGER) ASC LIMIT 50",
+                (like_str, like_str)
+            )
+            rows = cursor.fetchall()
+
+    elif re.match(r"^\d{8}$", q_clean):
+        ad_y = int(q_clean[:4])
+        mm, dd = q_clean[4:6], q_clean[6:8]
+        cands = _build_birth_candidates(ad_y, mm, dd)
+        ph = ",".join("?" for _ in cands)
+        cursor.execute(
+            f"""SELECT * FROM patients
+                WHERE birth_date IN ({ph})
+                ORDER BY CAST(patient_id AS INTEGER) ASC, patient_id ASC
+                LIMIT 50""",
+            cands
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            like_str = f"%{q_clean}%"
+            cursor.execute(
+                "SELECT * FROM patients WHERE birth_date LIKE ? OR patient_id LIKE ? ORDER BY CAST(patient_id AS INTEGER) ASC LIMIT 50",
+                (like_str, like_str)
+            )
+            rows = cursor.fetchall()
+
+    elif q_clean.isdigit():
+        stripped_num = q_clean.lstrip("0") or "0"
+        like_str = f"%{q_clean}%"
+        cursor.execute(
+            """SELECT * FROM patients
+               WHERE patient_id = ? OR LTRIM(patient_id, '0') = ? OR patient_id LIKE ?
+               ORDER BY
+                 CASE
+                   WHEN patient_id = ? THEN 0
+                   WHEN LTRIM(patient_id, '0') = ? THEN 1
+                   ELSE 2
+                 END,
+                 CAST(patient_id AS INTEGER) ASC,
+                 patient_id ASC
+               LIMIT 50""",
+            (q_clean, stripped_num, like_str, q_clean, stripped_num)
+        )
+        rows = cursor.fetchall()
+
+    else:
+        like_str = f"%{q_clean}%"
+        prefix_str = f"{q_clean}%"
+        cursor.execute(
+            """SELECT * FROM patients
+               WHERE name LIKE ?
+               ORDER BY
+                 CASE
+                   WHEN name = ? THEN 0
+                   WHEN name LIKE ? THEN 1
+                   ELSE 2
+                 END,
+                 CAST(patient_id AS INTEGER) ASC,
+                 patient_id ASC
+               LIMIT 50""",
+            (like_str, q_clean, prefix_str)
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            cursor.execute(
+                """SELECT * FROM patients
+                   WHERE patient_id LIKE ? OR birth_date LIKE ?
+                   ORDER BY CAST(patient_id AS INTEGER) ASC, patient_id ASC
+                   LIMIT 50""",
+                (like_str, like_str)
+            )
+            rows = cursor.fetchall()
+
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/patients_all")
+def get_all_patients():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.*, 
+               COUNT(r.record_id) as record_count, 
+               MAX(r.record_date) as last_date,
+               MAX(CASE WHEN r.injection_site IS NOT NULL AND r.injection_site != '' THEN r.record_date END) as last_injection_date
+        FROM patients p
+        LEFT JOIN records r ON p.patient_id = r.patient_id
+        GROUP BY p.patient_id
+        ORDER BY CAST(p.patient_id AS INTEGER) ASC, p.patient_id ASC
+    """)
+    patients = [dict(r) for r in cursor.fetchall()]
+
+    # 撈取所有病患提示項目，附加給病患列表顯示狀態色點提示
+    cursor.execute("""
+        SELECT reminder_id, patient_id, sort_order, is_enabled, item_name, action_label, exec_date_roc, remind_days, advance_days, due_date, status, note, template_id
+        FROM patient_reminders
+        ORDER BY sort_order ASC, reminder_id ASC
+    """)
+    rem_map: Dict[str, List[Dict[str, Any]]] = {}
+    for rem in cursor.fetchall():
+        d = dict(rem)
+        rem_map.setdefault(d["patient_id"], []).append(d)
+
+    conn.close()
+
+    for p in patients:
+        p["reminders"] = rem_map.get(p["patient_id"], [])
+
+    return patients
+
+
+@app.get("/api/reminders_all")
+def get_all_reminders():
+    """取得所有病患的執行項目提示清單（供『病歷提示過濾』功能頁依自訂日期與條件篩選）"""
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT pr.reminder_id,
+               pr.patient_id,
+               pr.sort_order,
+               pr.is_enabled,
+               pr.item_name,
+               pr.action_label,
+               pr.exec_date_roc,
+               pr.remind_days,
+               pr.advance_days,
+               pr.due_date,
+               pr.status,
+               pr.note,
+               pr.template_id,
+               p.name,
+               p.gender,
+               p.birth_date,
+               p.medical_history_text,
+               p.current_meds_text
+        FROM patient_reminders pr
+        INNER JOIN patients p ON pr.patient_id = p.patient_id
+        ORDER BY CAST(p.patient_id AS INTEGER) ASC, p.patient_id ASC, pr.sort_order ASC, pr.reminder_id ASC
+    """)
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/patients_filter_report")
+def get_patients_filter_report():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.patient_id, p.name, p.birth_date, p.height_cm, p.target_weight_kg,
+               (SELECT r1.weight_kg FROM records r1 WHERE r1.patient_id = p.patient_id ORDER BY r1.record_date DESC LIMIT 1) as latest_weight,
+               (SELECT r2.record_date FROM records r2 WHERE r2.patient_id = p.patient_id AND r2.injection_site IS NOT NULL AND r2.injection_site != '' ORDER BY r2.record_date DESC LIMIT 1) as last_injection_date,
+               (SELECT MAX(r3.record_date) FROM records r3 WHERE r3.patient_id = p.patient_id) as last_visit_date
+        FROM patients p
+        ORDER BY CAST(p.patient_id AS INTEGER) ASC, p.patient_id ASC
+    """)
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/patients/by_birth")
+def patients_by_birth(birth: str = Query(default="")):
+    """以生日查病患（民國/西元多格式），供掛號頁生日掛號。"""
+    norm = core.parse_any_date(birth)
+    if not norm:
+        raise HTTPException(status_code=400, detail="生日格式無法判別，請輸入如 0500101、500101、19610101 或 50/01/01")
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT patient_id, name, gender, birth_date FROM patients WHERE birth_date IS NOT NULL AND birth_date<>''"
+    ).fetchall()
+    conn.close()
+    matched = [dict(r) for r in rows if core.parse_any_date(r["birth_date"]) == norm]
+    matched.sort(key=lambda r: (str(r["patient_id"])))
+    return {"birth": norm, "total": len(matched), "items": matched[:50],
+            "truncated": len(matched) > 50}
+
+@app.get("/api/patients/{patient_id}")
+def get_patient_detail(patient_id: str):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM patients WHERE patient_id = ?", (patient_id,))
+    patient = cursor.fetchone()
+    if not patient:
+        conn.close()
+        raise HTTPException(status_code=404, detail="找不到該病患")
+
+    cursor.execute("SELECT * FROM records WHERE patient_id = ? ORDER BY record_date ASC", (patient_id,))
+    records = cursor.fetchall()
+
+    cursor.execute(
+        "SELECT * FROM patient_reminders WHERE patient_id = ? ORDER BY sort_order ASC, reminder_id ASC",
+        (patient_id,)
+    )
+    reminders = cursor.fetchall()
+    cursor.execute(
+        "SELECT * FROM extra_tests WHERE patient_id = ? ORDER BY record_date ASC",
+        (patient_id,)
+    )
+    extra_tests = cursor.fetchall()
+    conn.close()
+
+    return {
+        "patient": dict(patient),
+        "records": [dict(r) for r in records],
+        "reminders": [dict(rem) for rem in reminders],
+        "extra_tests": [dict(t) for t in extra_tests]
+    }
+
+
+# ============================================================
+# 病患疾病/目前用藥純文字記錄 與 執行項目提醒 API
+# ============================================================
+@app.post("/api/patients/{patient_id}/notes_reminders")
+def save_patient_notes_and_reminders(patient_id: str, data: PatientNotesRemindersSchema, request: Request):
+    pid = patient_id.strip()
+    operator = (getattr(request.state, "user", {}) or {}).get("username", "")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT patient_id FROM patients WHERE patient_id = ?", (pid,))
+    if not cursor.fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="找不到該病患基本資料，請先輸入病歷號與姓名並儲存病患資料！")
+    cursor.execute(
+        "UPDATE patients SET medical_history_text = ?, current_meds_text = ? WHERE patient_id = ?",
+        (data.medical_history_text or "", data.current_meds_text or "", pid))
+    # 既有提示：保留未出現在本次清單中的已完成/已取消歷史，不直接全刪
+    cursor.execute("SELECT reminder_id, status FROM patient_reminders WHERE patient_id=?", (pid,))
+    existing = {r["reminder_id"]: (r["status"] or "pending") for r in cursor.fetchall()}
+    kept_ids = set()
+    seen_keys = set()
+    for idx, item in enumerate(data.reminders, start=1):
+        item_name = (item.item_name or "").strip()
+        exec_roc = (item.exec_date_roc or "").strip()
+        days = int(item.remind_days or 0)
+        key = (item_name, exec_roc, days, (item.action_label or "").strip())
+        if item_name and key in seen_keys and (item.status or "pending") == "pending":
+            continue  # 同病患同項目同日期去重
+        seen_keys.add(key)
+        due = core.compute_due(exec_roc, days)
+        status = item.status if item.status in ("pending", "done", "cancelled") else "pending"
+        if item.reminder_id and item.reminder_id in existing:
+            kept_ids.add(item.reminder_id)
+            cursor.execute(
+                """UPDATE patient_reminders SET sort_order=?, is_enabled=?, item_name=?,
+                   action_label=?, exec_date_roc=?, remind_days=?, advance_days=?, due_date=?,
+                   status=?, note=?, template_id=?, updated_by=?, updated_at=CURRENT_TIMESTAMP
+                   WHERE reminder_id=? AND patient_id=?""",
+                (idx, 1 if item.is_enabled else 0, item_name, (item.action_label or "").strip(),
+                 exec_roc, days, item.advance_days, due, status, (item.note or "").strip(),
+                 item.template_id, operator, item.reminder_id, pid))
+        else:
+            cursor.execute(
+                """INSERT INTO patient_reminders
+                   (patient_id, sort_order, is_enabled, item_name, action_label, exec_date_roc,
+                    remind_days, advance_days, due_date, status, note, template_id, created_by, updated_by)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (pid, idx, 1 if item.is_enabled else 0, item_name, (item.action_label or "").strip(),
+                 exec_roc, days, item.advance_days, due, status, (item.note or "").strip(),
+                 item.template_id, operator, operator))
+            kept_ids.add(cursor.lastrowid)
+    # 本次清單移除的 pending 提示才刪除；done/cancelled 歷史保留
+    for rid, st in existing.items():
+        if rid not in kept_ids and st == "pending":
+            cursor.execute("DELETE FROM patient_reminders WHERE reminder_id=?", (rid,))
+    conn.commit()
+    cursor.execute("SELECT * FROM patient_reminders WHERE patient_id=? ORDER BY sort_order, reminder_id", (pid,))
+    reminders = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"status": "success", "message": "病患資訊記錄與執行項目提醒已儲存！", "reminders": reminders}
+
+@app.post("/api/patients/{patient_id}/deduct_stored")
+def deduct_patient_stored_med(patient_id: str, data: DeductStoredMedSchema):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM patients WHERE patient_id = ?", (patient_id,))
+    patient = cursor.fetchone()
+    if not patient:
+        conn.close()
+        raise HTTPException(status_code=404, detail="找不到該病患")
+
+    log_msg = ""
+    if data.med_slot == 2:
+        cur_qty = float(patient["stored_med2_qty"] or 0)
+        med_name = patient["stored_med2_name"]
+        if cur_qty <= 0:
+            conn.close()
+            raise HTTPException(status_code=400, detail="『未開封(一)』庫存已無數量可扣減！")
+        new_qty = max(0.0, cur_qty - data.deduct_qty)
+        cursor.execute("UPDATE patients SET stored_med2_qty = ? WHERE patient_id = ?", (new_qty, patient_id))
+        log_msg = f"【醫師診間扣減庫存】未開封一 ({med_name}) 扣減 {data.deduct_qty} 瓶，剩餘 {new_qty} 瓶"
+    elif data.med_slot == 3:
+        cur_qty = float(patient["stored_med3_qty"] or 0)
+        med_name = patient["stored_med3_name"]
+        if cur_qty <= 0:
+            conn.close()
+            raise HTTPException(status_code=400, detail="『未開封(二)』庫存已無數量可扣減！")
+        new_qty = max(0.0, cur_qty - data.deduct_qty)
+        cursor.execute("UPDATE patients SET stored_med3_qty = ? WHERE patient_id = ?", (new_qty, patient_id))
+        log_msg = f"【醫師診間扣減庫存】未開封二 ({med_name}) 扣減 {data.deduct_qty} 瓶，剩餘 {new_qty} 瓶"
+    else:
+        conn.close()
+        raise HTTPException(status_code=400, detail="無效的寄存藥品欄位編號！")
+
+    cursor.execute(
+        "INSERT INTO stored_med_logs (patient_id, username, detail) VALUES (?, ?, ?)",
+        (patient_id, data.operator_username, log_msg)
+    )
+
+    conn.commit()
+    conn.close()
+    return {"status": "success", "message": log_msg}
+
+
+@app.get("/api/stored_med_logs/{patient_id}")
+def get_stored_med_logs(patient_id: str):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM stored_med_logs WHERE patient_id = ? ORDER BY change_date DESC", (patient_id,))
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/patients")
+def create_patient(data: PatientSchema):
+    """
+    新增或修改病患資料：
+    只需輸入『病歷號』與『姓名』即可直接存檔，其餘性別、生日、身高、目標體重、寄存藥品等欄位皆可後續再補全。
+    """
+    pid = (data.patient_id or "").strip()
+    pname = (data.name or "").strip()
+    if not pid or not pname:
+        raise HTTPException(status_code=400, detail="新增或修改病患資料時，『病歷號』與『姓名』為必填欄位！")
+
+    loc_m = validate_storage_code(data.loc_mounjaro, "M", "猛健樂")
+    loc_w = validate_storage_code(data.loc_wegovy, "W", "週纖達")
+    loc_o = validate_storage_code(data.loc_ozempic, "O", "胰妥讚")
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    checks = [
+        ("loc_mounjaro", loc_m, "猛健樂"),
+        ("loc_wegovy", loc_w, "週纖達"),
+        ("loc_ozempic", loc_o, "胰妥讚"),
+    ]
+    for col_name, code_val, med_label in checks:
+        if code_val:
+            cursor.execute(
+                f"SELECT patient_id, name FROM patients WHERE {col_name} = ? AND patient_id != ?",
+                (code_val, pid)
+            )
+            dup = cursor.fetchone()
+            if dup:
+                conn.close()
+                base_c = parse_base_storage_code(code_val)
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{med_label}寄存編號「{code_val}」已被病患【{dup['name']} ({dup['patient_id']})】使用中，不可重複！若為同一位置請改用 {base_c}-1 ~ -3"
+                )
+
+    gender_val = (data.gender or "").strip()
+    birth_val = (data.birth_date or "").strip()
+    height_val = data.height_cm if (data.height_cm is not None and data.height_cm > 0) else None
+    target_w_val = data.target_weight_kg if (data.target_weight_kg is not None and data.target_weight_kg > 0) else None
+
+    cursor.execute("""
+        INSERT INTO patients (patient_id, name, gender, birth_date, height_cm, target_weight_kg,
+                              stored_med_none, stored_med1_name, stored_med1_opened, 
+                              stored_med2_name, stored_med2_qty, stored_med3_name, stored_med3_qty,
+                              loc_mounjaro, loc_wegovy, loc_ozempic,
+                              stored_med_locked, show_stored_on_a4)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(patient_id) DO UPDATE SET
+            name=excluded.name,
+            gender=excluded.gender,
+            birth_date=excluded.birth_date,
+            height_cm=excluded.height_cm,
+            target_weight_kg=excluded.target_weight_kg,
+            stored_med_none=excluded.stored_med_none,
+            stored_med1_name=excluded.stored_med1_name,
+            stored_med1_opened=excluded.stored_med1_opened,
+            stored_med2_name=excluded.stored_med2_name,
+            stored_med2_qty=excluded.stored_med2_qty,
+            stored_med3_name=excluded.stored_med3_name,
+            stored_med3_qty=excluded.stored_med3_qty,
+            loc_mounjaro=excluded.loc_mounjaro,
+            loc_wegovy=excluded.loc_wegovy,
+            loc_ozempic=excluded.loc_ozempic,
+            stored_med_locked=excluded.stored_med_locked,
+            show_stored_on_a4=excluded.show_stored_on_a4
+    """, (
+        pid, pname, gender_val, birth_val, height_val, target_w_val,
+        data.stored_med_none or 0,
+        (data.stored_med1_name or "").strip(),
+        data.stored_med1_opened or 0,
+        (data.stored_med2_name or "").strip(),
+        data.stored_med2_qty or 0.0,
+        (data.stored_med3_name or "").strip(),
+        data.stored_med3_qty or 0.0,
+        loc_m, loc_w, loc_o,
+        data.stored_med_locked or 0,
+        1 if data.show_stored_on_a4 is None else data.show_stored_on_a4
+    ))
+
+    if data.clear_sibling_bases:
+        for base_code in data.clear_sibling_bases:
+            b = (base_code or "").strip().upper()
+            if b and b[0] in STORAGE_PREFIX_MAP:
+                col_name, _ = STORAGE_PREFIX_MAP[b[0]]
+                cursor.execute(
+                    f"SELECT patient_id, {col_name} AS storage_code FROM patients WHERE {col_name} LIKE ? AND patient_id != ?",
+                    (f"{b}-%", pid)
+                )
+                siblings = cursor.fetchall()
+                cursor.execute(
+                    f"UPDATE patients SET {col_name} = '' WHERE {col_name} LIKE ? AND patient_id != ?",
+                    (f"{b}-%", pid)
+                )
+                if data.operator_username:
+                    for s in siblings:
+                        cursor.execute(
+                            "INSERT INTO stored_med_logs (patient_id, username, detail) VALUES (?, ?, ?)",
+                            (s["patient_id"], data.operator_username, f"【連動清空釋放】隨主編號 {b} 清空，同步清除 {s['storage_code']}")
+                        )
+
+    if data.operator_username:
+        detail_items = []
+        if data.stored_med_none:
+            detail_items.append("寄存狀態: 設定為『無』")
+        else:
+            if data.stored_med1_name:
+                detail_items.append(f"1.已開封: {data.stored_med1_name}")
+            if data.stored_med2_name:
+                detail_items.append(f"2.未開封: {data.stored_med2_name} ({data.stored_med2_qty}個)")
+            if data.stored_med3_name:
+                detail_items.append(f"3.未開封: {data.stored_med3_name} ({data.stored_med3_qty}個)")
+            if loc_m:
+                detail_items.append(f"猛健樂位置: {loc_m}")
+            if loc_w:
+                detail_items.append(f"週纖達位置: {loc_w}")
+            if loc_o:
+                detail_items.append(f"胰妥讚位置: {loc_o}")
+
+        if detail_items or data.stored_med_locked:
+            log_detail = "【儲存/鎖定寄存藥品】" + (", ".join(detail_items) if detail_items else "未設定寄存品項")
+            if data.stored_med_locked:
+                log_detail += " (狀態: 已勾選鎖定)"
+
+            cursor.execute(
+                "INSERT INTO stored_med_logs (patient_id, username, detail) VALUES (?, ?, ?)",
+                (pid, data.operator_username, log_detail)
+            )
+
+    conn.commit()
+    conn.close()
+    return {"status": "success", "patient_id": pid, "name": pname}
+
+
+@app.delete("/api/patients/{patient_id}")
+def delete_patient(patient_id: str, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM records WHERE patient_id = ?", (patient_id,))
+    cursor.execute("DELETE FROM patient_reminders WHERE patient_id = ?", (patient_id,))
+    cursor.execute("DELETE FROM patients WHERE patient_id = ?", (patient_id,))
+    cursor.execute("DELETE FROM stored_med_logs WHERE patient_id = ?", (patient_id,))
+    conn.commit()
+    conn.close()
+    return {"status": "success"}
+
+
+@app.post("/api/records")
+def add_or_update_record(data: RecordSchema):
+    pid = (data.patient_id or "").strip()
+    rdate = (data.record_date or "").strip()
+    if not pid or not rdate:
+        raise HTTPException(status_code=400, detail="病歷號與紀錄日期不可空白！")
+
+    sglt2 = data.sglt2_med if data.sglt2_med in ("福適佳", "恩排糖", "無") else "無"
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM records WHERE patient_id = ? AND record_date = ?", (pid, rdate))
+    is_new_record = cursor.fetchone() is None
+
+    cursor.execute("""
+        INSERT INTO records (patient_id, record_date, weight_kg, body_fat_pct, visceral_fat, 
+                             skeletal_muscle_pct, body_age, bmr, bmi, waist_cm, medication, dosage, unit, injection_site, site_confirmed, doctor_notes, sglt2_med)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(patient_id, record_date) DO UPDATE SET
+            weight_kg=excluded.weight_kg,
+            body_fat_pct=excluded.body_fat_pct,
+            visceral_fat=excluded.visceral_fat,
+            skeletal_muscle_pct=excluded.skeletal_muscle_pct,
+            body_age=excluded.body_age,
+            bmr=excluded.bmr,
+            bmi=excluded.bmi,
+            waist_cm=excluded.waist_cm,
+            medication=excluded.medication,
+            dosage=excluded.dosage,
+            unit=excluded.unit,
+            injection_site=excluded.injection_site,
+            site_confirmed=excluded.site_confirmed,
+            doctor_notes=excluded.doctor_notes,
+            sglt2_med=excluded.sglt2_med
+    """, (
+        pid, rdate, data.weight_kg, data.body_fat_pct, data.visceral_fat,
+        data.skeletal_muscle_pct, data.body_age, data.bmr, data.bmi, data.waist_cm,
+        data.medication, data.dosage, data.unit or 'mg', data.injection_site, data.site_confirmed, data.doctor_notes, sglt2
+    ))
+    # 每登錄注射滿 10 次提示額外測試（睡眠/水分/蛋白/運動達標 + 握力）
+    cursor.execute(
+        "SELECT COUNT(*) FROM records WHERE patient_id = ? AND injection_site IN ('L','R')", (pid,))
+    injection_count = cursor.fetchone()[0]
+    extra_test_due = False
+    if is_new_record and injection_count > 0 and injection_count % 10 == 0:
+        cursor.execute("SELECT 1 FROM extra_tests WHERE patient_id = ? AND record_date = ?",
+                       (pid, rdate))
+        extra_test_due = cursor.fetchone() is None
+    conn.commit()
+    conn.close()
+    return {"status": "success", "injection_count": injection_count,
+            "extra_test_due": extra_test_due}
+
+
+@app.post("/api/extra_tests")
+def save_extra_test(data: ExtraTestSchema, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    user = authenticate(authorization, x_auth_token)
+    pid = (data.patient_id or "").strip()
+    if not pid or not (data.record_date or "").strip():
+        raise HTTPException(status_code=400, detail="病歷號與檢測日期不可空白！")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO extra_tests (patient_id, record_date, injection_count,
+            sleep_ok, water_ok, protein_ok, exercise_ok, grip_kg, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(patient_id, record_date) DO UPDATE SET
+            injection_count=excluded.injection_count, sleep_ok=excluded.sleep_ok,
+            water_ok=excluded.water_ok, protein_ok=excluded.protein_ok,
+            exercise_ok=excluded.exercise_ok, grip_kg=excluded.grip_kg,
+            created_by=excluded.created_by
+    """, (pid, data.record_date or "", data.injection_count,
+          1 if data.sleep_ok else 0, 1 if data.water_ok else 0,
+          1 if data.protein_ok else 0, 1 if data.exercise_ok else 0,
+          data.grip_kg, user["username"] if user else ""))
+    conn.commit()
+    conn.close()
+    return {"status": "success"}
+
+
+@app.delete("/api/records/{record_id}")
+def delete_record(record_id: int, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM records WHERE record_id = ?", (record_id,))
+    conn.commit()
+    conn.close()
+    return {"status": "success"}
+
+
+# ============================================================
+# 系統與備份管理 API（限最高權限執行，支援列表重整、清除不存在檔、真正刪除所選備份）
+# ============================================================
+def _validate_safe_backup_path(filename: str) -> str:
+    """驗證備份檔名安全性並回傳絕對路徑，防止路徑穿越攻擊"""
+    safe_name = os.path.basename((filename or "").strip())
+    if not safe_name or not safe_name.endswith(".db"):
+        raise HTTPException(status_code=400, detail="無效的備份檔案名稱！")
+    fpath = os.path.abspath(os.path.join(BACKUP_DIR, safe_name))
+    backup_root = os.path.abspath(BACKUP_DIR)
+    if not fpath.startswith(backup_root + os.sep):
+        raise HTTPException(status_code=400, detail="非法的備份檔案路徑！")
+    return fpath
+
+
+def _delete_backup_file_physically(filename: str) -> str:
+    """
+    真正從磁碟刪除指定備份檔（含可能存在的 -wal / -shm 附屬檔）：
+    回傳值：
+      'deleted' : 檔案原本存在，且已成功從磁碟徹底刪除
+      'missing' : 檔案已不存在於磁碟（視為已從列表清除）
+    """
+    fpath = _validate_safe_backup_path(filename)
+    if not os.path.exists(fpath):
+        _remove_wal_sidecars(fpath)
+        return "missing"
+
+    try:
+        os.chmod(fpath, 0o666)
+    except Exception:
+        pass
+
+    os.remove(fpath)
+    _remove_wal_sidecars(fpath)
+
+    if os.path.exists(fpath):
+        raise RuntimeError(f"檔案仍存在於磁碟，可能正被其他程式佔用：{os.path.basename(fpath)}")
+
+    return "deleted"
+
+
+@app.get("/api/admin/backup")
+def download_backup(
+    authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None)
+):
+    require_admin(authorization, x_auth_token, token)
+    if not os.path.exists(DB_FILE):
+        raise HTTPException(status_code=404, detail="資料庫檔案不存在！")
+    timestamped_name = create_timestamped_backup(tag="manual")
+    if not timestamped_name:
+        raise HTTPException(status_code=500, detail="建立完整備份檔失敗，請稍後再試！")
+    target_path = os.path.join(BACKUP_DIR, timestamped_name)
+    return FileResponse(target_path, filename=timestamped_name, media_type="application/octet-stream")
+
+
+@app.post("/api/admin/backup/create")
+def create_server_backup(authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    filename = create_timestamped_backup(tag="manual")
+    if not filename:
+        raise HTTPException(status_code=500, detail="建立完整備份檔失敗！")
+    filepath = os.path.join(BACKUP_DIR, filename)
+    counts = get_db_table_counts(filepath)
+    return {
+        "status": "success",
+        "filename": filename,
+        "backup_dir": BACKUP_DIR,
+        "table_counts": counts,
+        "message": (
+            f"已成功建立完整備份檔：{filename}（含帳號 {counts.get('users', 0)} 筆、"
+            f"病患 {counts.get('patients', 0)} 人、病歷 {counts.get('records', 0)} 筆、"
+            f"藥品清單 {counts.get('medications', 0)} 項、提醒 {counts.get('patient_reminders', 0)} 筆、"
+            f"寄存異動 {counts.get('stored_med_logs', 0)} 筆）"
+        )
+    }
+
+
+@app.get("/api/admin/backups")
+def list_server_backups(authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    items = scan_valid_backups(clean_broken=True)
+    return {
+        "backup_dir": BACKUP_DIR,
+        "current_stats": get_current_modules_summary(),
+        "backups": items,
+    }
+
+
+@app.post("/api/admin/backups/refresh")
+def refresh_server_backups(authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    """重整備份檔案列表：重新掃描資料夾、清除不存在或損毀的檔案並回傳最新有效列表"""
+    require_admin(authorization, x_auth_token)
+    items = scan_valid_backups(clean_broken=True)
+    return {
+        "status": "success",
+        "backup_dir": BACKUP_DIR,
+        "current_stats": get_current_modules_summary(),
+        "backups": items,
+        "message": f"已完成備份列表重整，目前共有 {len(items)} 個有效備份檔案。"
+    }
+
+
+@app.delete("/api/admin/backups/{filename}")
+def delete_single_server_backup(filename: str, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    """真正從磁碟刪除單一所選備份檔"""
+    require_admin(authorization, x_auth_token)
+    safe_name = os.path.basename(filename)
+    try:
+        result = _delete_backup_file_physically(safe_name)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"刪除備份檔失敗：{str(e)}")
+
+    msg = (
+        f"已從磁碟徹底刪除備份檔：{safe_name}"
+        if result == "deleted"
+        else f"備份檔 {safe_name} 已不存在於資料夾中，已從列表清除。"
+    )
+    return {"status": "success", "result": result, "filename": safe_name, "message": msg}
+
+
+@app.post("/api/admin/backups/delete_batch")
+def delete_batch_server_backups(data: DeleteBackupsBatchSchema, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    """真正從磁碟批量刪除所勾選的多個備份檔"""
+    require_admin(authorization, x_auth_token)
+    if not data.filenames:
+        raise HTTPException(status_code=400, detail="請先勾選要刪除的備份檔案！")
+
+    deleted_files: List[str] = []
+    missing_files: List[str] = []
+    failed_files: List[str] = []
+
+    for raw_name in data.filenames:
+        safe_name = os.path.basename((raw_name or "").strip())
+        if not safe_name:
+            continue
+        try:
+            res = _delete_backup_file_physically(safe_name)
+            if res == "deleted":
+                deleted_files.append(safe_name)
+            else:
+                missing_files.append(safe_name)
+        except Exception as e:
+            failed_files.append(f"{safe_name} ({e})")
+
+    if failed_files and not deleted_files and not missing_files:
+        raise HTTPException(status_code=500, detail=f"刪除失敗：{'; '.join(failed_files)}")
+
+    parts = []
+    if deleted_files:
+        parts.append(f"已真正從磁碟刪除 {len(deleted_files)} 個備份檔")
+    if missing_files:
+        parts.append(f"清除 {len(missing_files)} 個已不存在的檔案項目")
+    if failed_files:
+        parts.append(f"另有 {len(failed_files)} 個檔案無法刪除：{', '.join(failed_files)}")
+
+    return {
+        "status": "success",
+        "deleted_count": len(deleted_files),
+        "missing_count": len(missing_files),
+        "failed_count": len(failed_files),
+        "message": "，".join(parts) + "！"
+    }
+
+
+@app.get("/api/admin/backups/download/{filename}")
+def download_specific_backup(
+    filename: str,
+    authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None)
+):
+    require_admin(authorization, x_auth_token, token)
+    fpath = _validate_safe_backup_path(filename)
+    safe_name = os.path.basename(fpath)
+    if not os.path.exists(fpath) or not os.path.isfile(fpath):
+        raise HTTPException(status_code=404, detail="找不到指定的備份檔案（可能已被刪除），請重整列表！")
+    return FileResponse(fpath, filename=safe_name, media_type="application/octet-stream")
+
+
+@app.post("/api/admin/backups/restore/{filename}")
+def restore_from_server_backup(filename: str, authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    fpath = _validate_safe_backup_path(filename)
+    safe_name = os.path.basename(fpath)
+    if not os.path.exists(fpath) or not os.path.isfile(fpath):
+        raise HTTPException(status_code=404, detail="找不到指定的備份檔案（可能已被刪除），請重整列表！")
+    if not verify_sqlite_backup_integrity(fpath):
+        raise HTTPException(status_code=400, detail="該備份檔案已損毀或缺少必要資料表，已中止還原以保護現有資料！")
+
+    # 還原前先自動備份目前資料庫（帶時間戳記）
+    create_timestamped_backup(tag="pre_restore")
+    try:
+        _remove_wal_sidecars(DB_FILE)
+        shutil.copy2(fpath, DB_FILE)
+        _remove_wal_sidecars(DB_FILE)
+        init_db()
+        counts = get_db_table_counts(DB_FILE)
+        return {
+            "status": "success",
+            "table_counts": counts,
+            "message": f"已從備份檔 [ {safe_name} ] 成功完整還原資料庫（病患 {counts.get('patients', 0)} 人、病歷 {counts.get('records', 0)} 筆）！"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"還原失敗：{str(e)}")
+
+
+@app.post("/api/admin/restore")
+async def restore_backup(file: UploadFile = File(...), authorization: Optional[str] = Header(default=None), x_auth_token: Optional[str] = Header(default=None)):
+    require_admin(authorization, x_auth_token)
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    temp_upload = os.path.join(BACKUP_DIR, f"_tmp_restore_{int(time.time())}.db")
+    try:
+        with open(temp_upload, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        if not verify_sqlite_backup_integrity(temp_upload):
+            raise HTTPException(status_code=400, detail="上傳的備份檔案格式不符或已損毀，已中止還原！")
+
+        pre_bak = create_timestamped_backup(tag="pre_restore")
+        try:
+            _remove_wal_sidecars(DB_FILE)
+            shutil.copy2(temp_upload, DB_FILE)
+            _remove_wal_sidecars(DB_FILE)
+            init_db()
+            counts = get_db_table_counts(DB_FILE)
+            return {
+                "status": "success",
+                "table_counts": counts,
+                "message": f"資料庫完整還原成功！（病患 {counts.get('patients', 0)} 人、病歷 {counts.get('records', 0)} 筆）"
+            }
+        except Exception as e:
+            if pre_bak:
+                pre_path = os.path.join(BACKUP_DIR, pre_bak)
+                if os.path.exists(pre_path):
+                    _remove_wal_sidecars(DB_FILE)
+                    shutil.copy2(pre_path, DB_FILE)
+            raise HTTPException(status_code=500, detail=f"還原失敗：{str(e)}")
+    finally:
+        if os.path.exists(temp_upload):
+            try:
+                os.remove(temp_upload)
+            except Exception:
+                pass
+
+
+
+# ============================================================
+# v7.19：提示範本（共同規範，比照藥品清單手動新增）
+# ============================================================
+@app.get("/api/reminder_templates")
+def get_reminder_templates():
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM reminder_templates WHERE is_active=1 ORDER BY sort_order, template_id").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/reminder_templates")
+def create_reminder_template(data: ReminderTemplateSchema):
+    name = (data.item_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="項目標題不可空白")
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """INSERT INTO reminder_templates (item_name, action_label, default_days, advance_days, sort_order)
+               VALUES (?,?,?,?, (SELECT COALESCE(MAX(sort_order),0)+1 FROM reminder_templates))""",
+            (name, (data.action_label or "").strip(), int(data.default_days), int(data.advance_days)))
+        conn.commit()
+        tid = cur.lastrowid
+    except Exception:
+        conn.close()
+        raise HTTPException(status_code=409, detail="相同標題/動作/天數的範本已存在")
+    conn.close()
+    return {"status": "success", "template_id": tid}
+
+
+@app.put("/api/reminder_templates/{template_id}")
+def update_reminder_template(template_id: int, data: ReminderTemplateSchema):
+    conn = get_db()
+    conn.execute(
+        "UPDATE reminder_templates SET item_name=?, action_label=?, default_days=?, advance_days=? WHERE template_id=?",
+        ((data.item_name or "").strip(), (data.action_label or "").strip(),
+         int(data.default_days), int(data.advance_days), template_id))
+    conn.commit(); conn.close()
+    return {"status": "success"}
+
+
+@app.delete("/api/reminder_templates/{template_id}")
+def delete_reminder_template(template_id: int):
+    conn = get_db()
+    conn.execute("UPDATE reminder_templates SET is_active=0 WHERE template_id=?", (template_id,))
+    conn.commit(); conn.close()
+    return {"status": "success"}
+
+
+# ============================================================
+# v7.19：每日待辦（可改基準日提前查詢）/ 完成 / 延後
+# ============================================================
+def _reminder_todo_rows(base: date, advance_days: int, status: str = "pending", keyword: str = ""):
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT value FROM settings WHERE key='reminder_advance_days'")
+    row = cur.fetchone()
+    global_adv = int(row[0]) if row and str(row[0]).isdigit() else 7
+    horizon = (base + timedelta(days=max(0, advance_days))).isoformat()
+    sql = """SELECT pr.*, p.name, p.gender, p.birth_date
+             FROM patient_reminders pr JOIN patients p ON p.patient_id=pr.patient_id
+             WHERE pr.is_enabled=1 AND COALESCE(pr.due_date,'')<>''"""
+    params = []
+    if status and status != "all":
+        sql += " AND COALESCE(pr.status,'pending')=?"
+        params.append(status)
+    if status == "pending":
+        sql += " AND pr.due_date<=?"
+        params.append(horizon)
+    if keyword:
+        sql += " AND (pr.item_name LIKE ? OR pr.action_label LIKE ? OR p.name LIKE ? OR pr.patient_id LIKE ?)"
+        params += [f"%{keyword}%"] * 4
+    sql += " ORDER BY pr.due_date ASC, CAST(pr.patient_id AS INTEGER) ASC"
+    cur.execute(sql, params)
+    rows = []
+    for r in cur.fetchall():
+        d = dict(r)
+        due = date.fromisoformat(d["due_date"])
+        d["days_diff"] = (base - due).days  # >0 逾期, 0 今日, <0 尚餘
+        d["due_roc"] = core.ad_to_roc_str(due)
+        eff_adv = d["advance_days"] if d.get("advance_days") is not None else global_adv
+        d["effective_advance_days"] = eff_adv
+        if d["days_diff"] > 0:
+            d["bucket"] = "overdue"
+        elif d["days_diff"] == 0:
+            d["bucket"] = "today"
+        elif abs(d["days_diff"]) <= max(advance_days, eff_adv):
+            d["bucket"] = "upcoming"
+        else:
+            d["bucket"] = "future"
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+@app.get("/api/reminders_todo")
+def reminders_todo(base_date_roc: str = "", advance_days: int = 7,
+                   status: str = "pending", keyword: str = ""):
+    base = core.roc_to_ad_date(base_date_roc) if base_date_roc else date.today()
+    if base is None:
+        raise HTTPException(status_code=400, detail="基準日期格式錯誤（民國 XXX.XX.XX）")
+    rows = _reminder_todo_rows(base, advance_days, status, keyword)
+    summary = {"overdue": 0, "today": 0, "upcoming": 0, "future": 0}
+    for r in rows:
+        summary[r["bucket"]] = summary.get(r["bucket"], 0) + 1
+    return {"base_date_roc": core.ad_to_roc_str(base), "advance_days": advance_days,
+            "summary": summary, "rows": rows}
+
+
+@app.post("/api/reminders/{reminder_id}/complete")
+def complete_reminder(reminder_id: int, data: ReminderCompleteSchema, request: Request):
+    operator = (getattr(request.state, "user", {}) or {}).get("username", "")
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM patient_reminders WHERE reminder_id=?", (reminder_id,))
+    rem = cur.fetchone()
+    if not rem:
+        conn.close()
+        raise HTTPException(status_code=404, detail="找不到該提示")
+    today_roc = core.ad_to_roc_str(date.today())
+    cur.execute(
+        """UPDATE patient_reminders SET status='done', completed_date=?, completed_by=?,
+           note=CASE WHEN ?<>'' THEN ? ELSE note END, updated_by=?, updated_at=CURRENT_TIMESTAMP
+           WHERE reminder_id=?""",
+        (today_roc, operator, data.note or "", data.note or "", operator, reminder_id))
+    next_id = None
+    if data.create_next:
+        days = int(rem["remind_days"] or 0)
+        cur.execute(
+            """INSERT INTO patient_reminders
+               (patient_id, sort_order, is_enabled, item_name, action_label, exec_date_roc,
+                remind_days, advance_days, due_date, status, note, template_id, created_by, updated_by)
+               VALUES (?,?,1,?,?,?,?,?,?,'pending','',?,?,?)""",
+            (rem["patient_id"], rem["sort_order"], rem["item_name"], rem["action_label"],
+             today_roc, days, rem["advance_days"], core.compute_due(today_roc, days),
+             rem["template_id"], operator, operator))
+        next_id = cur.lastrowid
+    conn.commit(); conn.close()
+    return {"status": "success", "next_reminder_id": next_id}
+
+
+@app.post("/api/reminders/{reminder_id}/snooze")
+def snooze_reminder(reminder_id: int, data: ReminderSnoozeSchema, request: Request):
+    operator = (getattr(request.state, "user", {}) or {}).get("username", "")
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM patient_reminders WHERE reminder_id=?", (reminder_id,))
+    rem = cur.fetchone()
+    if not rem:
+        conn.close()
+        raise HTTPException(status_code=404, detail="找不到該提示")
+    base_due = date.fromisoformat(rem["due_date"]) if rem["due_date"] else date.today()
+    new_due = base_due + timedelta(days=max(1, int(data.days)))
+    # 以新到期日反推 remind_days，保持 exec_date 不變
+    exec_d = core.roc_to_ad_date(rem["exec_date_roc"] or "")
+    new_days = (new_due - exec_d).days if exec_d else int(rem["remind_days"] or 0) + int(data.days)
+    cur.execute(
+        "UPDATE patient_reminders SET remind_days=?, due_date=?, updated_by=?, updated_at=CURRENT_TIMESTAMP WHERE reminder_id=?",
+        (new_days, new_due.isoformat(), operator, reminder_id))
+    conn.commit(); conn.close()
+    return {"status": "success", "due_date": new_due.isoformat(), "due_roc": core.ad_to_roc_str(new_due)}
+
+
+# ============================================================
+# v7.19：內建資料轉入（原始檔自動篩選，預覽 -> 確認）
+# ============================================================
+_import_previews: Dict[str, Any] = {}
+
+
+@app.post("/api/admin/import/preview")
+async def import_preview(file: UploadFile = File(...), sheet: str = ""):
+    raw = await file.read()
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="檔案過大（上限 20MB）")
+    try:
+        sheets = core.read_table_file(raw, file.filename or "")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    conn = get_db()
+    try:
+        preview = core.analyze_import(conn, sheets, sheet)
+    except Exception as e:
+        conn.close()
+        raise HTTPException(status_code=400, detail=str(e))
+    conn.close()
+    import secrets as _secrets
+    preview_id = _secrets.token_urlsafe(16)
+    _import_previews[preview_id] = {
+        "preview": preview, "filename": file.filename or "",
+        "expires": datetime.now() + timedelta(minutes=30)}
+    for k in [k for k, v in _import_previews.items() if v["expires"] < datetime.now()]:
+        _import_previews.pop(k, None)
+    return {"preview_id": preview_id, "filename": file.filename,
+            "import_type": preview["import_type"], "sheet": preview["sheet"],
+            "header_row": preview["header_row"], "mapping": preview["mapping"],
+            "ignored_columns": preview["ignored_columns"],
+            "sensitive_columns": preview["sensitive_columns"],
+            "counts": preview["counts"], "conflicts": preview["conflicts"],
+            "errors": preview["errors"]}
+
+
+@app.post("/api/admin/import/confirm")
+def import_confirm(data: ImportConfirmSchema, request: Request):
+    entry = _import_previews.pop(data.preview_id, None)
+    if not entry or entry["expires"] < datetime.now():
+        raise HTTPException(status_code=400, detail="預覽已逾時或不存在，請重新上傳預覽")
+    operator = (getattr(request.state, "user", {}) or {}).get("username", "")
+    preview = entry["preview"]
+    backup_name = create_timestamped_backup(tag="before_import")
+    conn = get_db()
+    try:
+        result = core.apply_import(conn, preview, operator=operator,
+                                   overwrite_conflicts=data.overwrite_conflicts)
+        c = preview["counts"]
+        conn.execute(
+            """INSERT INTO import_logs (operator, filename, sheet_name, import_type,
+               inserted, updated, skipped, conflicts, errors, ignored_columns)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (operator, entry["filename"], preview["sheet"], preview["import_type"],
+             result["inserted"], result["updated"], result["skipped"],
+             c["conflict"], c["error"],
+             "、".join(preview["ignored_columns"] + preview["sensitive_columns"])))
+        conn.commit()
+    except Exception as e:
+        conn.rollback(); conn.close()
+        raise HTTPException(status_code=500, detail=f"轉入失敗已回復：{e}（匯入前備份：{backup_name}）")
+    conn.close()
+    return {"status": "success", **result, "backup": backup_name}
+
+
+@app.get("/api/admin/import/logs")
+def import_logs():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM import_logs ORDER BY log_id DESC LIMIT 50").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ============================================================
+# v7.19：造冊轉出（CSV，Excel 可直接開啟；可再轉入）
+# ============================================================
+@app.get("/api/reminders_export.csv")
+def reminders_export(base_date_roc: str = "", advance_days: int = 3650, status: str = "all"):
+    base = core.roc_to_ad_date(base_date_roc) if base_date_roc else date.today()
+    rows = _reminder_todo_rows(base or date.today(), advance_days, status)
+    import csv as _csv, io as _io
+    buf = _io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow(["病歷號", "姓名", "提示項目", "到期動作", "執行日期", "提示天數", "提前天數", "應提示日", "狀態", "備註"])
+    status_zh = {"pending": "待處理", "done": "已完成", "cancelled": "已取消"}
+    for r in rows:
+        w.writerow([r["patient_id"], r["name"], r["item_name"], r.get("action_label") or "",
+                    r["exec_date_roc"], r["remind_days"],
+                    r["advance_days"] if r.get("advance_days") is not None else "",
+                    r["due_roc"], status_zh.get(r.get("status") or "pending", r.get("status")),
+                    r.get("note") or ""])
+    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=reminders_roster.csv"})
+
+
+@app.get("/api/admin/patients_export.csv")
+def patients_export():
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT patient_id, name, gender, birth_date, height_cm, target_weight_kg FROM patients ORDER BY CAST(patient_id AS INTEGER)").fetchall()
+    conn.close()
+    import csv as _csv, io as _io
+    buf = _io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow(["病歷號", "姓名", "性別", "生日", "身高", "目標體重"])
+    for r in rows:
+        w.writerow([r["patient_id"], r["name"],
+                    "男" if r["gender"] == "male" else ("女" if r["gender"] == "female" else ""),
+                    r["birth_date"] or "", r["height_cm"] or "", r["target_weight_kg"] or ""])
+    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=patients_roster.csv"})
+
+
+# ============================================================
+# v7.19：掛號排序（護理師/醫師照序號處理病患，當天人數統計）
+# ============================================================
+REGISTRATION_STATUSES = ("waiting", "called", "done", "cancelled")
+
+
+def _reg_stats(items):
+    stats = {"total": len(items), "active": 0, "waiting": 0,
+             "called": 0, "done": 0, "cancelled": 0}
+    for it in items:
+        st = it["status"] if it["status"] in REGISTRATION_STATUSES else "waiting"
+        stats[st] += 1
+        if st != "cancelled":
+            stats["active"] += 1
+    return stats
+
+
+def _reg_list(conn, reg_date):
+    rows = conn.execute(
+        "SELECT * FROM registrations WHERE reg_date=? ORDER BY seq_no ASC, id ASC",
+        (reg_date,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _reg_shift(conn, reg_date, from_seq, exclude_id=None):
+    """自定序號插入/改號時，將該序號起的未取消者依序 +1 挪位保持唯一。
+    由大到小更新，避免中途撞號。"""
+    sql = ("SELECT id, seq_no FROM registrations WHERE reg_date=? AND seq_no>=? "
+           "AND status<>'cancelled'")
+    params = [reg_date, from_seq]
+    if exclude_id is not None:
+        sql += " AND id<>?"
+        params.append(exclude_id)
+    sql += " ORDER BY seq_no DESC, id DESC"
+    for r in conn.execute(sql, params).fetchall():
+        conn.execute(
+            "UPDATE registrations SET seq_no=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (r["seq_no"] + 1, r["id"]))
+
+
+def _reg_parse_date(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return date.today().isoformat()
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日期格式錯誤（YYYY-MM-DD）")
+
+
+@app.get("/api/registrations")
+def list_registrations(date_param: str = Query(default="", alias="date")):
+    reg_date = _reg_parse_date(date_param)
+    conn = get_db()
+    items = _reg_list(conn, reg_date)
+    conn.close()
+    return {"date": reg_date, "items": items, "stats": _reg_stats(items)}
+
+
+@app.post("/api/registrations")
+def create_registration(data: RegistrationCreateSchema, request: Request):
+    operator = (getattr(request.state, "user", {}) or {}).get("username", "")
+    reg_date = _reg_parse_date(data.reg_date)
+    pid = core.clean_patient_id(data.patient_id or "")
+    if not pid:
+        raise HTTPException(status_code=400, detail="請輸入病歷號")
+    if data.seq_no is not None and data.seq_no < 1:
+        raise HTTPException(status_code=400, detail="自定序號需為 1 以上的整數")
+    conn = get_db()
+    try:
+        patient = conn.execute(
+            "SELECT patient_id, name FROM patients WHERE patient_id=?", (pid,)).fetchone()
+        if not patient:
+            raise HTTPException(
+                status_code=404,
+                detail=f"查無病歷號 {pid} 的病患，請先在登錄頁建立病患資料後再掛號")
+        dup = conn.execute(
+            """SELECT seq_no FROM registrations
+               WHERE reg_date=? AND patient_id=? AND status<>'cancelled'
+               ORDER BY seq_no LIMIT 1""", (reg_date, pid)).fetchone()
+        if dup:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{patient['name']}（{pid}）今天已在排序單第 {dup['seq_no']} 號，不要重複掛號")
+        if data.seq_no is None:
+            row = conn.execute(
+                """SELECT COALESCE(MAX(seq_no),0) AS m FROM registrations
+                   WHERE reg_date=? AND status<>'cancelled'""", (reg_date,)).fetchone()
+            seq_no = row["m"] + 1
+        else:
+            seq_no = int(data.seq_no)
+            _reg_shift(conn, reg_date, seq_no)
+        cur = conn.execute(
+            """INSERT INTO registrations
+               (reg_date, seq_no, patient_id, patient_name, status, note, created_by)
+               VALUES (?,?,?,?, 'waiting', ?, ?)""",
+            (reg_date, seq_no, pid, patient["name"] or "",
+             (data.note or "").strip(), operator))
+        conn.commit()
+        items = _reg_list(conn, reg_date)
+        return {"status": "success", "id": cur.lastrowid, "seq_no": seq_no,
+                "date": reg_date, "items": items, "stats": _reg_stats(items)}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/registrations/{reg_id}")
+def patch_registration(reg_id: int, data: RegistrationPatchSchema):
+    if data.status is not None and data.status not in REGISTRATION_STATUSES:
+        raise HTTPException(status_code=400, detail="狀態需為 waiting/called/done/cancelled")
+    if data.seq_no is not None and data.seq_no < 1:
+        raise HTTPException(status_code=400, detail="序號需為 1 以上的整數")
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT * FROM registrations WHERE id=?", (reg_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="查無此掛號紀錄")
+        if data.seq_no is not None and data.seq_no != row["seq_no"]:
+            _reg_shift(conn, row["reg_date"], int(data.seq_no), exclude_id=reg_id)
+            conn.execute(
+                "UPDATE registrations SET seq_no=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (int(data.seq_no), reg_id))
+        if data.status is not None:
+            conn.execute(
+                "UPDATE registrations SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (data.status, reg_id))
+        if data.note is not None:
+            conn.execute(
+                "UPDATE registrations SET note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (data.note.strip(), reg_id))
+        conn.commit()
+        items = _reg_list(conn, row["reg_date"])
+        return {"status": "success", "date": row["reg_date"],
+                "items": items, "stats": _reg_stats(items)}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/registrations/{reg_id}")
+def cancel_registration(reg_id: int):
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT * FROM registrations WHERE id=?", (reg_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="查無此掛號紀錄")
+        conn.execute(
+            "UPDATE registrations SET status='cancelled', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (reg_id,))
+        conn.commit()
+        items = _reg_list(conn, row["reg_date"])
+        return {"status": "success", "date": row["reg_date"],
+                "items": items, "stats": _reg_stats(items)}
+    finally:
+        conn.close()
+
+
+def open_browser_delayed():
+    time.sleep(1.2)
+    try:
+        webbrowser.open(f"http://127.0.0.1:{PORT}")
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        acquired, existing_port = acquire_instance_lock()
+        if not acquired:
+            port = existing_port or 8000
+            print("=" * 60)
+            print(f"  安馨診所 體重管理系統 {APP_VERSION} 已在執行中")
+            print(f"  本資料夾的系統已開啟於 http://127.0.0.1:{port}")
+            print("  不重複啟動，避免兩套共用同一資料庫。")
+            print("  若要更新或重開，請先關閉原來的系統視窗再啟動。")
+            print("=" * 60)
+            try:
+                webbrowser.open(f"http://127.0.0.1:{port}")
+            except Exception:
+                pass
+            sys.exit(0)
+        PORT = find_available_port(8000, 8010)
+        record_instance_port(PORT)
+        init_db()
+        start_hourly_backup_thread()
+        atexit.register(perform_exit_backup)
+
+        lan_ip = get_local_ip()
+        print("=" * 60)
+        print(f"  安馨診所 體重管理系統 {APP_VERSION}")
+        print(f"  本機網址: http://127.0.0.1:{PORT}")
+        print(f"  區網連線: http://{lan_ip}:{PORT}  (平板/手機掃描網頁右上角 QR 即可連線)")
+        print("  [提示] 使用期間請保持此視窗開啟，關閉視窗時將自動完整備份資料庫")
+        print("=" * 60)
+
+        threading.Thread(target=open_browser_delayed, daemon=True).start()
+        uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
+    except KeyboardInterrupt:
+        perform_exit_backup()
+    except Exception:
+        show_fatal_error("系統啟動發生錯誤", traceback.format_exc())
