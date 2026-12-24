@@ -1,51 +1,51 @@
 {
-  "version": "v7.28",
-  "notes": "自助掛號標題改為「快速通關自助掛號系統（不調劑量／不需開藥）」，修正說明文字與實際按鈕（用生日掛號／用病歷號掛號）一致。",
+  "version": "v7.30",
+  "notes": "寄庫藥品編號拿掉 200 上限，維持 M/W/O + 3碼數字 001~999（M201、W999 皆可），自動配號至 999，-1~-3 子編號保留",
   "files": [
     {
       "path": "Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/Index.html",
-      "sha256": "881f7c04342a437091cf5703272f74cda8ea05101f83045fb3c633575369a6fe"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/Index.html",
+      "sha256": "916b79ab071c670e13cbc3613e3ed997a943697911867237d39dbe3d268802ac"
     },
     {
       "path": "README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/README.txt",
-      "sha256": "3afa5b919a084a4163af3c5600577e6408a322ccd371c92289975b6cde3c358a"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/README.txt",
+      "sha256": "9d9fdc4aa5500ccf95a6513ec06a76113101dbaf4de8dbaa27fbe19c12994ddc"
     },
     {
       "path": "clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/clinic_core.py",
       "sha256": "a487ec53315c51b8c848898b5c1994c0e1f0c7538ccb581d92117dc91d150d6c"
     },
     {
       "path": "import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/import_standalone.py",
-      "sha256": "afa2482bd6d19d0655e1dee48f0248be41510e299785aa4be1294319006ab350"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/import_standalone.py",
+      "sha256": "b3149389336b784b3f6516035322e4cda29e39f4c696fdd48deb3561e1fc4b43"
     },
     {
       "path": "main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/main.py",
-      "sha256": "a28a93d741d10de939a8a75f30523d3680f65943daa096b5963e8ac5cea0a8cb"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/main.py",
+      "sha256": "9eb20296b2844907a4185a4fa900dcf70bdba711400b54ce1df928edbe76be63"
     },
     {
       "path": "requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
       "path": "run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/run_importer_rescue.bat",
-      "sha256": "11aff5e926252cdc0a1da01159732bbed6592febe3be9b6b0e14b4043d32aba1"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/run_importer_rescue.bat",
+      "sha256": "0dc604bf710716811b7524da693e389f496e14db8769e24e26db3287c5cbca26"
     },
     {
       "path": "setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/setup_env.bat",
-      "sha256": "4142ed07bf789e1de4cfce591112f724582dfd67a5cea15c848bcc5aeaf8611a"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/setup_env.bat",
+      "sha256": "5483ced2366677c7c2073ae6822f3eda37f98d02f138c21ab5c9035c818e6a90"
     },
     {
       "path": "start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.28/start_system.bat",
-      "sha256": "d373ba8d089b6f29706362616aab65acde7b4e94ab95d934609a517f0f15f07e"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.30/start_system.bat",
+      "sha256": "3f107577b2e9776fe5277cf8bb852e4c27e8e60d91e268f75baaffc1b5532078"
     }
   ]
 }
