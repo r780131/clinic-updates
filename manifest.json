@@ -1,51 +1,51 @@
 {
-  "version": "v7.34",
-  "notes": "掛號排序列表姓名旁新增註記色點燈號（紅過期/綠未過期/黃未啟用或純文字），附燈號說明",
+  "version": "v7.35",
+  "notes": "修正更新重啟後測試藥品被加回：預設藥品/範本/帳號只在全新資料庫種入",
   "files": [
     {
       "path": "Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/Index.html",
-      "sha256": "b430772e663b6303a7085459dc6035529f8635deb269acc5eeb18c5448dfd34f"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/Index.html",
+      "sha256": "0723d16891344507390359bbcd7593c8d6153109b8f32fbd8aeab6a6496c5f98"
     },
     {
       "path": "README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/README.txt",
-      "sha256": "0e926656fb08df98b429b2677705355f0c34e7858eace57587768b11f6d80b00"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/README.txt",
+      "sha256": "9fae7c4d609f4aaafba81d900f40a86952057cc7bfacf857911f7f48840dce04"
     },
     {
       "path": "clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/clinic_core.py",
-      "sha256": "a487ec53315c51b8c848898b5c1994c0e1f0c7538ccb581d92117dc91d150d6c"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/clinic_core.py",
+      "sha256": "bc6f2ac708e599711fe6ff7de33af6512fa5a3a5c1faca4fa2beee5eafae8d57"
     },
     {
       "path": "import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/import_standalone.py",
-      "sha256": "ef7a1834c5bf47cfacfce9570bba65b3310b906dd1a207061060d09b93f113c2"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/import_standalone.py",
+      "sha256": "c83f5bd712f879c3d8fa1117710b2062fc7c7d8a23945d268b27e6f6d04840d2"
     },
     {
       "path": "main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/main.py",
-      "sha256": "55dd360f749c75be3044aefed4a9d3b59f8492ba7736f4a7847de271f432cb26"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/main.py",
+      "sha256": "6116244fa1a28607aad0f9a5d64c6a991e1ebefa6a34297f652bf74f3799a2a6"
     },
     {
       "path": "requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
       "path": "run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/run_importer_rescue.bat",
-      "sha256": "f8972183cc44db54cfe28aa9f40a10c698474adf5a6700f137a9376dc47f4e55"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/run_importer_rescue.bat",
+      "sha256": "ac1de45dfedc89f63020f69c3778e7ac2e73f9ec915d79d9abd3f2757ba5a0c5"
     },
     {
       "path": "setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/setup_env.bat",
-      "sha256": "49a27046fd6e685eb8ba2c8cd9f2b3fe58ee3310b27c0ded2772ede8c9d4c1ca"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/setup_env.bat",
+      "sha256": "06c0c5e337b303d3568a025bab11d433544338961fd652185d8a1bf28d1128cf"
     },
     {
       "path": "start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.34/start_system.bat",
-      "sha256": "b04a949f7ba0715f4b500604e9c865d798d75dc474bd43c0bd25a7c7fa0afeef"
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.35/start_system.bat",
+      "sha256": "36cc88516817aa0b0fcfbd359ad43b46322b5ea09c474e4ffd3edfe353ba0219"
     }
   ]
 }
