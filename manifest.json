@@ -1,51 +1,51 @@
 {
-  "version": "v7.38",
-  "notes": "A4全紀錄預覽新增排糖藥欄；熱感應衛教小卡補排糖藥",
+  "version": "v7.39",
+  "notes": "慢箋未領前每次報到都提示（含同日重複報到）；同生日列表移至今日序列上方大字顯示",
   "files": [
     {
-      "path": "Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/Index.html",
-      "sha256": "4f5c6162bafffe5ef269dcf94d7f8b96d8c76282b56a738c22827bf842141e83"
+      "path": "v7.39/Index.html",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/Index.html",
+      "sha256": "dccb1170dc4221ab3fb1d2411b5a726f404bbaabd0fa221fc4330a0ba9cae2cf"
     },
     {
-      "path": "README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/README.txt",
-      "sha256": "c278f13b875912f622ce139e7cdda3f10ce877f85c4bbb9419e45f211f108bd9"
+      "path": "v7.39/README.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/README.txt",
+      "sha256": "458cc163a5c575950b9c89b32262504e913d4b84bb6223eeef69353c85804b21"
     },
     {
-      "path": "clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/clinic_core.py",
-      "sha256": "98ca7af7f8d221783bc3b35689b96e1c82f3ffc26e83e808a3c117ca1ec3ba2d"
+      "path": "v7.39/clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/clinic_core.py",
+      "sha256": "a9cfe404fb8bc9c1cbb3d1ac16dc69fb5b3981cfd7adb93a81cc5bff5af25eae"
     },
     {
-      "path": "import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/import_standalone.py",
-      "sha256": "d9bcae97f3d9453008d1e4915cc420b6e0b1a625b4e79e1eaf79ef45fe96e609"
+      "path": "v7.39/import_standalone.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/import_standalone.py",
+      "sha256": "a43bb3b0987e990770bf07b67e18c9cc0f66a4d22c2888f7893d7cf28df62f42"
     },
     {
-      "path": "main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/main.py",
-      "sha256": "c8245e4cb20f9dc6f2a498d02f5374f6a3d02b1a541c2acbaeede64601356492"
+      "path": "v7.39/main.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/main.py",
+      "sha256": "ac475f8d22e0b358ce9a8387cd41c028be25bebb33e36e961059d1d1a22d68fd"
     },
     {
-      "path": "requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/requirements.txt",
+      "path": "v7.39/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
-      "path": "run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/run_importer_rescue.bat",
-      "sha256": "c752abf15b395e96940e1dfbe518735a4c90964392fd1e1b14cfaaaeda61d80e"
+      "path": "v7.39/run_importer_rescue.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/run_importer_rescue.bat",
+      "sha256": "b779ff3b8494924263323b1d6eadb4bb7fe2fbb6e825fcd3b76af6ed87a160e0"
     },
     {
-      "path": "setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/setup_env.bat",
-      "sha256": "d20c3502291658860644294b1dff4f3b7f6b556577f975e98f23d2e676efbfae"
+      "path": "v7.39/setup_env.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/setup_env.bat",
+      "sha256": "7a4ab961c8b70329be2da7297c80789ce28929c565a14186402731ee35d62720"
     },
     {
-      "path": "start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.38/start_system.bat",
-      "sha256": "c4e07e966c968ae82841daf92df8782fae0bad6cdc771b964d23d12633e85308"
+      "path": "v7.39/start_system.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.39/start_system.bat",
+      "sha256": "feb6417e182f896ada199b7dcfd1e5ad02f6ca1c462bcb088448af90575c2eb1"
     }
   ]
 }
