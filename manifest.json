@@ -1,51 +1,51 @@
 {
-  "version": "v7.42",
-  "notes": "搜尋帶出病患待處理燈號按鈕：註記提醒跳病患資訊與提醒頁、慢箋跳慢箋登錄頁，自助掛號不顯示",
+  "version": "v7.43",
+  "notes": "修復醫師儀錶板額外檢測儲存後列表未刷新（看似沒存）；儲存後重載病患與醫師列表，失敗明示",
   "files": [
     {
-      "path": "v7.42/Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/Index.html",
-      "sha256": "30c8360ab1ca819d7b565724092fadfc0cae0cb8ba5c847558cd9d62e68be17f"
+      "path": "v7.43/Index.html",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/Index.html",
+      "sha256": "6ef96ccb84b637ea06429ffb86e3e61d8a4dc5ace290ffa2f9c96a47d7aa3f6d"
     },
     {
-      "path": "v7.42/README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/README.txt",
-      "sha256": "2e4cfae6b2e2e9b3e9beb1e6c75584a48572770a0fe3f46ac3b95a49309323ee"
+      "path": "v7.43/README.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/README.txt",
+      "sha256": "067c891b4349b944b27ce313d93069fea3eaffb6724614d261c552ea9545f522"
     },
     {
-      "path": "v7.42/clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/clinic_core.py",
-      "sha256": "47ae786d1c29296431f9e9d4c4d4ad6420d034ef29868e2df6a539269fe7d1ac"
+      "path": "v7.43/clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/clinic_core.py",
+      "sha256": "e27907f3ffeb3b75077c650c944f0549d3185216be6c733d2c391c34c439e41a"
     },
     {
-      "path": "v7.42/import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/import_standalone.py",
-      "sha256": "f27d49592a1e1f530e025efc39762f5efff66a15bf026dd4e6f0f05b24e07b0f"
+      "path": "v7.43/import_standalone.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/import_standalone.py",
+      "sha256": "5d1e930957eb17ee65ce7d0d2acd498c6618a9bd59a32958e3bc19140e41a150"
     },
     {
-      "path": "v7.42/main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/main.py",
-      "sha256": "4af1477c281ba3c98ecfdc8ff6ae58373a351162d2b461228e28cd46f640cdbb"
+      "path": "v7.43/main.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/main.py",
+      "sha256": "60d5a2bf784f30e322e54dd64acd5df2b7229e116fc3f29f2c3f07575e2cd0e1"
     },
     {
-      "path": "v7.42/requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/requirements.txt",
+      "path": "v7.43/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
-      "path": "v7.42/run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/run_importer_rescue.bat",
-      "sha256": "5ccc9424db1a04d824cd1e3b7b0865f31f6edabda83f92d852e04ba52408ea10"
+      "path": "v7.43/run_importer_rescue.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/run_importer_rescue.bat",
+      "sha256": "85329c66ad72c505b3efc95285c0f9fe5696fcc751299ee28698a109ba973d47"
     },
     {
-      "path": "v7.42/setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/setup_env.bat",
-      "sha256": "8dff5ffe9df9ab488205223736511c3cee71b42fa89fac5f62efd2b728f6b1da"
+      "path": "v7.43/setup_env.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/setup_env.bat",
+      "sha256": "963cdc9147cd3a17629c794b4599cb26cf5e4640f6bca07ed8d2ee43063fa25d"
     },
     {
-      "path": "v7.42/start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.42/start_system.bat",
-      "sha256": "853738e7bc51eb249fb082bf90cea1bd87034b837774396d6193bef19f66cd9a"
+      "path": "v7.43/start_system.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/start_system.bat",
+      "sha256": "fa9c91e2354e98b933ce41c43da5e37028c5ff467f362e158cc42269ff17e2f2"
     }
   ]
 }
