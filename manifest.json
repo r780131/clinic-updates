@@ -1,51 +1,51 @@
 {
-  "version": "v7.43",
-  "notes": "修復醫師儀錶板額外檢測儲存後列表未刷新（看似沒存）；儲存後重載病患與醫師列表，失敗明示",
+  "version": "v7.44",
+  "notes": "掛號序號排序可切換（預設大到小，列印固定小到大）；已存在病患基本資料變更儲存前跳確認警示列儲存前資料",
   "files": [
     {
-      "path": "v7.43/Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/Index.html",
-      "sha256": "6ef96ccb84b637ea06429ffb86e3e61d8a4dc5ace290ffa2f9c96a47d7aa3f6d"
+      "path": "v7.44/Index.html",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/Index.html",
+      "sha256": "a15790da33d6f1206f21e977457efcc4a06f49465d32b55f6fc6acbff0123de6"
     },
     {
-      "path": "v7.43/README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/README.txt",
-      "sha256": "067c891b4349b944b27ce313d93069fea3eaffb6724614d261c552ea9545f522"
+      "path": "v7.44/README.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/README.txt",
+      "sha256": "bab8930317e48d7ffb75d0473bd6ad426e84e43c8405beb3c8fad364c466a692"
     },
     {
-      "path": "v7.43/clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/clinic_core.py",
+      "path": "v7.44/clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/clinic_core.py",
       "sha256": "e27907f3ffeb3b75077c650c944f0549d3185216be6c733d2c391c34c439e41a"
     },
     {
-      "path": "v7.43/import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/import_standalone.py",
+      "path": "v7.44/import_standalone.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/import_standalone.py",
       "sha256": "5d1e930957eb17ee65ce7d0d2acd498c6618a9bd59a32958e3bc19140e41a150"
     },
     {
-      "path": "v7.43/main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/main.py",
-      "sha256": "60d5a2bf784f30e322e54dd64acd5df2b7229e116fc3f29f2c3f07575e2cd0e1"
+      "path": "v7.44/main.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/main.py",
+      "sha256": "6b3dfa0ff6578ac279b159b65aea3c6c35f1b730fd455320664e6362d3c5af23"
     },
     {
-      "path": "v7.43/requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/requirements.txt",
+      "path": "v7.44/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
-      "path": "v7.43/run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/run_importer_rescue.bat",
-      "sha256": "85329c66ad72c505b3efc95285c0f9fe5696fcc751299ee28698a109ba973d47"
+      "path": "v7.44/run_importer_rescue.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/run_importer_rescue.bat",
+      "sha256": "0c408eb2121b1e0113c125352a797565f779955c5d0f15acfdc3cb8e4a2c40ee"
     },
     {
-      "path": "v7.43/setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/setup_env.bat",
-      "sha256": "963cdc9147cd3a17629c794b4599cb26cf5e4640f6bca07ed8d2ee43063fa25d"
+      "path": "v7.44/setup_env.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/setup_env.bat",
+      "sha256": "37bb4f49bedf07368181b150ba7287a8f0845583cf92afa21b36672de9dea8b3"
     },
     {
-      "path": "v7.43/start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.43/start_system.bat",
-      "sha256": "fa9c91e2354e98b933ce41c43da5e37028c5ff467f362e158cc42269ff17e2f2"
+      "path": "v7.44/start_system.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/start_system.bat",
+      "sha256": "e7e841db831fbb2cf9d4f709c92bb80e6b8379e451cdb60d9a861d0248ddf506"
     }
   ]
 }
