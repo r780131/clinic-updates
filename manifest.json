@@ -1,51 +1,51 @@
 {
-  "version": "v7.44",
-  "notes": "掛號序號排序可切換（預設大到小，列印固定小到大）；已存在病患基本資料變更儲存前跳確認警示列儲存前資料",
+  "version": "v7.45",
+  "notes": "慢箋提前改開立+間隔-9天；寄存編號 M/W/O+Enter 才自動配空號，手填自由修改，重號提示已綁定病歷號並擋存",
   "files": [
     {
-      "path": "v7.44/Index.html",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/Index.html",
-      "sha256": "a15790da33d6f1206f21e977457efcc4a06f49465d32b55f6fc6acbff0123de6"
+      "path": "v7.45/Index.html",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/Index.html",
+      "sha256": "d31b1febec12841ad6385774c581c09dd58c2d0bf1ab86ab5820f4bc571cd77b"
     },
     {
-      "path": "v7.44/README.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/README.txt",
-      "sha256": "bab8930317e48d7ffb75d0473bd6ad426e84e43c8405beb3c8fad364c466a692"
+      "path": "v7.45/README.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/README.txt",
+      "sha256": "c3dc672d600df001c1fb0a07ae44d40e2f9177d241414b4f57fadebdcd91bee0"
     },
     {
-      "path": "v7.44/clinic_core.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/clinic_core.py",
+      "path": "v7.45/clinic_core.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/clinic_core.py",
       "sha256": "e27907f3ffeb3b75077c650c944f0549d3185216be6c733d2c391c34c439e41a"
     },
     {
-      "path": "v7.44/import_standalone.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/import_standalone.py",
+      "path": "v7.45/import_standalone.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/import_standalone.py",
       "sha256": "5d1e930957eb17ee65ce7d0d2acd498c6618a9bd59a32958e3bc19140e41a150"
     },
     {
-      "path": "v7.44/main.py",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/main.py",
-      "sha256": "6b3dfa0ff6578ac279b159b65aea3c6c35f1b730fd455320664e6362d3c5af23"
+      "path": "v7.45/main.py",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/main.py",
+      "sha256": "cec88ea38c7a4856a54ba5c51d8ce2e6c8c9bd95b386a619d7114ec5469af53f"
     },
     {
-      "path": "v7.44/requirements.txt",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/requirements.txt",
+      "path": "v7.45/requirements.txt",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/requirements.txt",
       "sha256": "2a3bec58de438a8b35b728bd072d51771e2440127dc0c8816df3321c191ea03e"
     },
     {
-      "path": "v7.44/run_importer_rescue.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/run_importer_rescue.bat",
-      "sha256": "0c408eb2121b1e0113c125352a797565f779955c5d0f15acfdc3cb8e4a2c40ee"
+      "path": "v7.45/run_importer_rescue.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/run_importer_rescue.bat",
+      "sha256": "0a67f2d586864e44ea054f9ff2f222d08cc1b9384c2248a6caccebe317438bad"
     },
     {
-      "path": "v7.44/setup_env.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/setup_env.bat",
-      "sha256": "37bb4f49bedf07368181b150ba7287a8f0845583cf92afa21b36672de9dea8b3"
+      "path": "v7.45/setup_env.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/setup_env.bat",
+      "sha256": "f6ea205c54a4c56f56b302ed9656e9eab6eabaa0f7dac129154182506a61abd1"
     },
     {
-      "path": "v7.44/start_system.bat",
-      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.44/start_system.bat",
-      "sha256": "e7e841db831fbb2cf9d4f709c92bb80e6b8379e451cdb60d9a861d0248ddf506"
+      "path": "v7.45/start_system.bat",
+      "url": "https://raw.githubusercontent.com/r780131/clinic-updates/main/v7.45/start_system.bat",
+      "sha256": "6b2e0a21c1db83b96f4eb7d0a9af1c9f87d6d9dace74884d891d801a50da9e1d"
     }
   ]
 }
